@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>¡Derrape! Simulador de drift</title>
+<meta name="claude:search" content="Juego de conducción y drift en 3D con estética pixelada y de dibujos animados, en español. Se elige coche, circuito y modo, y se derrapa para encadenar combos. Tres circuitos: montaña con cerezos, costa y ciudad de noche. Para teclado, mando y pantalla táctil.">
+<meta name="description" content="Simulador de conducción y drift 3D pixelado, con efectos de cómic, para jugar en el navegador.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b1830">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8' shape-rendering='crispEdges'%3E%3Cpath fill='%231b1830' d='M0 0h8v8H0z'/%3E%3Cpath fill='%23ff7a1a' d='M1 3h6v2H1zM2 2h3v1H2z'/%3E%3Cpath fill='%23fff' d='M1 5h2v1H1zM5 5h2v1H5z'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body data-state="load">
+<canvas id="view" aria-label="Vista del juego"></canvas>
+
+<div id="hud">
+  <div id="info"><div><small id="info-al">Tiempo</small><b id="info-a"></b></div><div><small id="info-bl">Mejor</small><b id="info-b"></b></div></div>
+  <div id="score"><small>Puntos</small><b id="total">0</b></div>
+  <div id="combo"><span id="combo-mult">x1</span><b id="combo-pts">0</b><span id="angle">0°</span><div class="bar"><i id="combo-bar"></i></div></div>
+  <div id="wrong" hidden>¡Sentido contrario!</div>
+  <div id="pops" aria-hidden="true"></div>
+  <div id="big" aria-live="assertive"></div>
+  <canvas id="map" width="96" height="96" aria-hidden="true"></canvas>
+  <div id="dash"><canvas id="gauge" width="96" height="96" aria-hidden="true"></canvas><b id="speed">0</b><small>km/h</small><span id="gear">1</span><div class="bar"><i id="nitro"></i></div></div>
+  <div id="corner"><button id="btn-cam" type="button">Cámara</button><button id="btn-pause" type="button">Pausa</button></div>
+  <div id="pads">
+    <div><button data-touch="left" aria-label="Izquierda">◀</button><button data-touch="right" aria-label="Derecha">▶</button></div>
+    <div><button data-touch="nitro" class="s">Nitro</button><button data-touch="hand" class="s">Freno de mano</button><button data-touch="brake">Freno</button><button data-touch="gas" class="gas">Gas</button></div>
+  </div>
+</div>
+
+<main id="menu">
+  <h1>¡Derrape!</h1>
+  <section><h2>Coche</h2><div class="opts" id="cars"></div><p id="car-desc"></p><div class="split"><div id="bars"></div><div id="paints"></div></div></section>
+  <section><h2>Circuito</h2><div class="opts" id="tracks"></div><p id="track-desc"></p></section>
+  <section><h2>Modo</h2><div class="opts" id="modes"></div><p id="mode-desc"></p></section>
+  <div class="row"><button id="start" class="go" type="button">¡A la pista!</button><button type="button" data-open-settings>Ajustes</button></div>
+  <p class="keys"><kbd>WASD</kbd> o flechas: conducir · <kbd>Espacio</kbd>: freno de mano · <kbd>Mayús</kbd>: nitro · <kbd>C</kbd>: cámara · <kbd>R</kbd>: volver a pista · <kbd>P</kbd>: pausa</p>
+</main>
+
+<div id="pause" class="sheet"><div>
+  <h2>Pausa</h2>
+  <button id="resume" class="go" type="button">Seguir</button>
+  <button id="restart" type="button">Reiniciar</button>
+  <button type="button" data-open-settings>Ajustes</button>
+  <button id="quit" type="button">Salir al menú</button>
+</div></div>
+
+<div id="results" class="sheet"><div>
+  <i id="medal"></i>
+  <h2 id="res-title"></h2>
+  <div id="res-rows"></div>
+  <button id="again" class="go" type="button">Otra vez</button>
+  <button id="res-menu" type="button">Menú</button>
+</div></div>
+
+<dialog id="settings"><form method="dialog">
+  <h2>Ajustes</h2>
+  <label>Tamaño del píxel<select id="set-lines"><option value="180">Enorme</option><option value="270">Normal</option><option value="400">Fino</option></select></label>
+  <label>Conducción<select id="set-assist"><option value="1">Asistida</option><option value="0.5">Intermedia</option><option value="0">Simulación</option></select></label>
+  <label>Cambio manual (Q / E)<input id="set-manual" type="checkbox"></label>
+  <label>Volumen<input id="set-vol" type="range" min="0" max="1" step="0.05"></label>
+  <label>Música (M)<input id="set-music" type="checkbox"></label>
+  <button class="go">Listo</button>
+</form></dialog>
+
+<div id="loading">Calentando neumáticos…</div>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
