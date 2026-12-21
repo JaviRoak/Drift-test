@@ -6,7 +6,8 @@ import { RUNOFF } from './track.js';
 const G = 9.81;
 const R = 0.32; // radio de rueda
 const GEARS = [3.5, 2.35, 1.72, 1.33, 1.06];
-const FINAL = 3.9;
+const FINAL = 3.2;
+const PUNCH = 1.55; // aceleraciones por encima de lo real: el coche se siente mucho más vivo
 const WB = 2.5; // batalla
 const CG = 0.5;
 const SUB = 4;
@@ -119,9 +120,9 @@ export class CarPhysics {
 
     // --- Reparto de carga
     const grip = lerp(1, 0.62, this.offroad);
-    const load = clamp((this.ax * CG) / (G * WB), -0.22, 0.22);
+    const load = clamp((this.ax * CG) / (G * WB * PUNCH), -0.22, 0.22);
     const Nf = m * G * (b / WB - load), Nr = m * G * (a / WB + load);
-    const Ff = spec.gripF * grip * Nf, Fr = spec.gripR * grip * Nr;
+    const Ff = PUNCH * spec.gripF * grip * Nf, Fr = PUNCH * spec.gripR * grip * Nr;
 
     // --- Motor y transmisión
     const ratio = (this.gear < 0 ? -3.2 : GEARS[this.gear - 1]) * FINAL;
@@ -131,18 +132,18 @@ export class CarPhysics {
     const rpm = Math.max(wheelRpm, this.gear === 1 || this.gear < 0 ? free : idle);
     this.rpm += (Math.min(rpm, spec.redline * 1.02) - this.rpm) * Math.min(1, h * 22);
     const x = clamp(rpm / spec.redline, 0, 1.1);
-    let torque = spec.torque * (0.62 + 1.05 * x - 0.72 * x * x) * 1.05;
+    let torque = spec.torque * (0.62 + 1.05 * x - 0.72 * x * x) * 1.3 * PUNCH;
     if (wheelRpm > spec.redline) torque = 0;
     if (this.shiftT > 0) torque *= 0.1;
     // Con asistencia, el acelerador se modera si la rueda patina muy por encima de lo útil.
     const over = Math.abs(this.wheel * R) - speed;
-    torque *= 1 - 0.75 * assist * clamp((over - 5) / 7, 0, 1);
+    torque *= 1 - 0.75 * assist * clamp((over - 6) / 8, 0, 1);
     let drive = this.throttle * torque * ratio;
     if (this.throttle < 0.05 && Math.abs(this.wheel) > 2) drive -= Math.sign(this.wheel) * 22 * Math.abs(ratio);
 
     // --- Eje delantero
     const af = Math.atan2(this.vy + a * this.r, v) - this.steer * (this.vx >= -0.5 ? 1 : -1);
-    const brakeF = Math.min(this.brake * m * spec.brake * 0.6, Ff * 0.92);
+    const brakeF = Math.min(this.brake * m * spec.brake * PUNCH * 0.6, Ff * 0.92);
     const fxF = -brakeF * clamp(this.vx / 0.6, -1, 1);
     const fyF = -Ff * Math.sqrt(1 - Math.min(0.85, (fxF / Ff) ** 2)) * tire(af);
 
@@ -152,7 +153,7 @@ export class CarPhysics {
     const s = Math.hypot(sx, sy) + 1e-6;
     const f = (Fr * tire(s)) / s;
     const fxR = f * sx * 1.1, fyR = -f * sy;
-    let brakeT = this.brake * m * spec.brake * 0.4 * R + (input.handbrake ? 5200 : 0);
+    let brakeT = this.brake * m * spec.brake * PUNCH * 0.4 * R + (input.handbrake ? 8000 : 0);
     let w = this.wheel + ((drive - fxR * R) / WHEEL_I) * h;
     const db = (brakeT / WHEEL_I) * h;
     w = Math.abs(w) <= db ? 0 : w - Math.sign(w) * db;
@@ -163,7 +164,12 @@ export class CarPhysics {
     let push = 0;
     if (this.nitroOn) {
       this.nitro = Math.max(0, this.nitro - h * 0.3);
-      push = m * 5.2;
+      push = m * 9;
+    }
+
+    // Empuje arcade: derrapar con gas a fondo no hunde la velocidad.
+    if (assist && this.gear > 0 && this.vx > 6) {
+      push += m * 4.5 * assist * this.throttle * clamp((Math.abs(this.driftAngle) - 0.12) / 0.3, 0, 1) * clamp((38 - speed) / 12, 0, 1);
     }
 
     // --- Suma de fuerzas

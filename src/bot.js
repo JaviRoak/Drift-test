@@ -10,7 +10,7 @@ export function botInput(car, { drift = true } = {}) {
   const err = wrapAngle(want - travel);
   let k = 0;
   for (let j = 0; j < 8 + v * 1.1; j += 2) k = Math.max(k, Math.abs(track.at(loc.i + j).k));
-  const vmax = Math.min(48, Math.sqrt((drift ? 9.5 : 8.5) / Math.max(k, 0.001)));
+  const vmax = Math.min(58, Math.sqrt((drift ? 14.5 : 13) / Math.max(k, 0.001)));
   const slide = Math.abs(car.driftAngle);
   return {
     steer: clamp(err * 3.2 - car.r * 0.12, -1, 1),

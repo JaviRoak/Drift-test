@@ -1,6 +1,6 @@
 // Humo, chispas, pétalos y marcas de neumático.
 import * as T from '../vendor/three.module.min.js';
-import { toon, NO_INK } from './geo.js';
+import { toon } from './geo.js';
 
 const _o = new T.Object3D(), _c = new T.Color();
 
@@ -8,13 +8,12 @@ const _o = new T.Object3D(), _c = new T.Color();
 const near = (p, c) => Math.min(1, Math.max(0, (Math.hypot(p.x - c.x, p.y - c.y, p.z - c.z) - 2) / 4.5));
 
 class Pool {
-  constructor(scene, geo, mat, n, ink) {
+  constructor(scene, geo, mat, n) {
     this.n = n; this.next = 0;
     this.p = Array.from({ length: n }, () => ({ life: 0 }));
     this.mesh = new T.InstancedMesh(geo, mat, n);
     this.mesh.frustumCulled = false;
     this.mesh.setColorAt(0, _c.set('#fff'));
-    if (!ink) this.mesh.layers.set(NO_INK);
     _o.scale.setScalar(0); _o.updateMatrix();
     for (let i = 0; i < n; i++) this.mesh.setMatrixAt(i, _o.matrix);
     scene.add(this.mesh);
@@ -29,8 +28,10 @@ class Pool {
   }
 
   update(dt, size, cam) {
+    let live = false;
     this.p.forEach((p, i) => {
       if (p.life <= 0) return;
+      live = true;
       p.life -= dt;
       const k = Math.exp(-p.drag * dt);
       p.vx *= k; p.vz *= k; p.vy = p.vy * k - p.g * dt;
@@ -42,7 +43,8 @@ class Pool {
       _o.updateMatrix();
       this.mesh.setMatrixAt(i, _o.matrix);
     });
-    this.mesh.instanceMatrix.needsUpdate = true;
+    this.mesh.visible = live;
+    if (live) this.mesh.instanceMatrix.needsUpdate = true;
   }
 }
 
@@ -54,8 +56,8 @@ export class Effects {
     scene.add(this.group);
     this.theme = theme;
     // Volutas opacas que crecen y se encogen, como en los dibujos animados
-    this.smoke = new Pool(this.group, new T.IcosahedronGeometry(1, 1), toon({ emissive: theme.night ? '#4a3f7a' : '#5f5c70' }), 170, true);
-    this.sparks = new Pool(this.group, new T.BoxGeometry(0.1, 0.1, 0.1), new T.MeshBasicMaterial(), 90, false);
+    this.smoke = new Pool(this.group, new T.IcosahedronGeometry(1, 1), toon({ emissive: theme.night ? '#4a3f7a' : '#5f5c70' }), 130);
+    this.sparks = new Pool(this.group, new T.BoxGeometry(0.1, 0.1, 0.1), new T.MeshBasicMaterial({ transparent: true, depthWrite: false }), 90);
     this.acc = 0;
 
     this.skids = [0, 1].map(() => {
@@ -70,7 +72,6 @@ export class Effects {
         polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4,
       }));
       m.frustumCulled = false;
-      m.layers.set(NO_INK);
       m.renderOrder = 1;
       this.group.add(m);
       return { pos, i: 0, last: null };
@@ -78,8 +79,7 @@ export class Effects {
 
     if (theme.petals) {
       const g = new T.PlaneGeometry(0.16, 0.12);
-      this.petals = new T.InstancedMesh(g, new T.MeshBasicMaterial({ color: '#ffb3d1', side: T.DoubleSide }), 170);
-      this.petals.layers.set(NO_INK);
+      this.petals = new T.InstancedMesh(g, new T.MeshBasicMaterial({ color: '#ffb3d1', transparent: true, depthWrite: false, side: T.DoubleSide }), 170);
       this.petals.frustumCulled = false;
       this.pp = Array.from({ length: 170 }, () => [0, 0, 0, Math.random() * 6].map((v, k) => (k < 3 ? Math.random() * 40 : v)));
       this.group.add(this.petals);

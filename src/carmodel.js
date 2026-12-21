@@ -1,6 +1,6 @@
 // Modelos de coche generados por código. Origen en el suelo, bajo el centro de gravedad; morro hacia +z.
 import * as T from '../vendor/three.module.min.js';
-import { Builder, toon, vertexToon, NO_INK } from './geo.js';
+import { Builder, toon, vertexToon } from './geo.js';
 
 // f/r: extremos; hood/belt/deck: alturas; cab: [base parabrisas, techo delante, techo detrás, base luneta]; roof: altura
 const SHAPES = {
@@ -147,11 +147,10 @@ export class CarModel {
     this.flames = [];
     const fg = new T.ConeGeometry(0.15, 1, 6).rotateX(-Math.PI / 2).translate(0, 0, -0.5);
     for (const s of id === 'toro' ? [1, -1] : [1]) for (const [col, k] of [['#39c6ff', 1], ['#ffffff', 0.55]]) {
-      const f = new T.Mesh(fg, new T.MeshBasicMaterial({ color: col }));
+      const f = new T.Mesh(fg, new T.MeshBasicMaterial({ color: col, transparent: true, depthWrite: false }));
       f.position.set(s * w * 0.55, 0.3, S.r - 0.12);
       f.userData.k = k;
       f.visible = false;
-      f.layers.set(NO_INK);
       this.body.add(f);
       this.flames.push(f);
     }
@@ -180,7 +179,7 @@ export class CarModel {
     root.rotation.set(-Math.atan(car.slope * dir), pose.heading, 0, 'YXZ');
 
     // Muelles exagerados: cuanto más cartoon, mejor
-    const tr = Math.max(-0.17, Math.min(0.17, car.ay * 0.013)), tp = Math.max(-0.1, Math.min(0.1, -car.ax * 0.011));
+    const tr = Math.max(-0.17, Math.min(0.17, car.ay * 0.0095)), tp = Math.max(-0.1, Math.min(0.1, -car.ax * 0.008));
     this.rv += ((tr - this.roll) * 130 - this.rv * 11) * dt; this.roll += this.rv * dt;
     this.pv += ((tp - this.pitch) * 130 - this.pv * 11) * dt; this.pitch += this.pv * dt;
     body.rotation.set(this.pitch, 0, this.roll);

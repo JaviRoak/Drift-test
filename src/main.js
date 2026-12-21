@@ -10,6 +10,7 @@ import { Effects } from './effects.js';
 import { DriftScore } from './score.js';
 import { Input } from './input.js';
 import { Sound } from './audio.js';
+import { cutaway, cutAspect } from './geo.js';
 import { Hud, fmt, clock } from './hud.js';
 import { botInput } from './bot.js';
 
@@ -24,7 +25,7 @@ const demo = new URLSearchParams(location.search).has('demo');
 
 // --- Ajustes y récords
 const save = {
-  data: { car: 'hachi', track: 'sakura', mode: 'free', paint: {}, best: {}, lines: 270, volume: 0.7, music: true, assist: 1, manual: false },
+  data: { car: 'hachi', track: 'sakura', mode: 'free', paint: {}, best: {}, lines: 270, volume: 0.7, music: true, assist: 1, manual: false, camera: 0, quality: 'auto' },
   load() { try { Object.assign(this.data, JSON.parse(localStorage.getItem('derrape') || '{}')); } catch { /* sin almacenamiento */ } },
   store() { try { localStorage.setItem('derrape', JSON.stringify(this.data)); } catch { /* sin almacenamiento */ } },
 };
@@ -45,9 +46,10 @@ const game = {
   state: 'menu', mode: cfg.mode, car: null, score: null, timeLeft: 90, lap: 1, lapTime: 0, bestLap: null,
   progress: 0, wrongWay: false, total: 0, laps: [], cones: 0,
 };
-let track, world, model, fx, acc = 0, time = 0, last = performance.now(), camMode = 0, count = 0, shake = 0, flash = 0, excite = 0, stuck = 0;
+let hudT = 0, track, world, model, fx, acc = 0, time = 0, last = performance.now(), camMode = cfg.camera, count = 0, shake = 0, flash = 0, excite = 0, stuck = 0;
 const prev = { x: 0, y: 0, z: 0, heading: 0 }, pose = { ...prev };
-const cam = { yaw: 0, y: 0, fov: 60 };
+const cam = { yaw: 0, y: 0, fov: 60, x: 0, z: 0, gy: 0, dist: 80 };
+const CAMS = 5; // 0 isométrica, 1 persecución, 2 lejana, 3 capó, 4 cenital
 
 function loadTrack(id) {
   const def = TRACKS.find((t) => t.id === id);
@@ -74,16 +76,33 @@ function loadCar(id) {
 
 function applySettings() {
   if (game.car) { game.car.assist = cfg.assist; game.car.manual = cfg.manual; }
-  if (px.lines !== cfg.lines) { px.lines = cfg.lines; px.resize(camera); }
+  setQuality(cfg.quality === 'fast' ? 2 : 0);
   sound.setVolume(cfg.volume);
   sound.setMusic(cfg.music);
   save.store();
+}
+
+// Nivel 0: todo; 1: sin sombras; 2: además, menos resolución.
+let level = -1, slow = 0;
+function setQuality(n) {
+  level = n;
+  if (world) world.sun.castShadow = n < 1;
+  const lines = n > 1 ? Math.min(180, cfg.lines) : cfg.lines;
+  if (px.lines !== lines) { px.lines = lines; px.resize(camera); }
+}
+
+// En automático baja un nivel si la partida pasa segundo y medio por debajo de ~42 fps.
+function watchSpeed(ms) {
+  if (cfg.quality !== 'auto' || level > 1 || game.state !== 'race' || ms > 400) return;
+  slow = Math.max(0, slow + (ms > 24 ? ms : -ms * 1.5));
+  if (slow > 1500) { slow = 0; setQuality(level + 1); }
 }
 
 function place(index) {
   game.car.reset(index);
   Object.assign(prev, { x: game.car.x, y: game.car.y, z: game.car.z, heading: game.car.heading });
   cam.yaw = game.car.heading;
+  cam.x = game.car.x; cam.z = game.car.z; cam.gy = game.car.y;
 }
 
 function resetRun() {
@@ -117,7 +136,7 @@ function startRace() {
 
 function action(a) {
   if ($('settings').open) return;
-  if (a === 'camera' && input.driving) camMode = (camMode + 1) % 4;
+  if (a === 'camera' && input.driving) { cfg.camera = camMode = (camMode + 1) % CAMS; save.store(); }
   if (a === 'music') { cfg.music = !cfg.music; applySettings(); syncSettings(); }
   if (a === 'reset' && game.state === 'race') {
     game.score.crash();
@@ -225,9 +244,51 @@ function finish() {
 }
 
 // --- Cámara
+// Cambia lo que depende de mirar desde el aire: niebla, planos de recorte, edificios y ventana.
+let aerial = null;
+function setView(iso) {
+  if (aerial === iso && world.aerial === iso) return;
+  aerial = world.aerial = iso;
+  world.setAerial(iso);
+  const [, near, far] = track.def.theme.fog;
+  scene.fog.near = near + (iso ? 90 : 0); scene.fog.far = far + (iso ? 90 : 0);
+  camera.near = iso ? 25 : 0.3;
+  px.u.fade.value = iso ? 3 : 1;
+  px.u.edge.value = iso ? 0.0085 : 0.07;
+  if (!iso) cutaway.value.w = 0;
+}
+
+// Isométrica: orientación fija a 45°, teleobjetivo (casi sin perspectiva) y encuadre adelantado a la marcha.
+const ISO = { yaw: Math.PI / 4, pitch: 0.82, fov: 20 };
+const ndc = new T.Vector3();
+function isoCamera(dt) {
+  const { car } = game, v = car.speed, k = 1 - Math.exp(-dt * 3.2);
+  const sh = Math.sin(car.heading), ch = Math.cos(car.heading);
+  const wx = sh * car.vx + ch * car.vy, wz = ch * car.vx - sh * car.vy;
+  cam.lx = lerp(cam.lx ?? 0, wx * 0.3, k); cam.lz = lerp(cam.lz ?? 0, wz * 0.3, k);
+  cam.gy = lerp(cam.gy, pose.y, 1 - Math.exp(-dt * 6));
+  cam.dist = lerp(cam.dist, (72 + v * 0.75) * (camera.aspect < 1 ? 1.3 : 1), 1 - Math.exp(-dt * 1.6));
+  shake = Math.max(0, shake - dt * 2.4);
+  const j = shake * shake * 1.6, jx = (Math.random() - 0.5) * j, jz = (Math.random() - 0.5) * j;
+  look.set(pose.x + cam.lx + jx, cam.gy, pose.z + cam.lz + jz);
+  const h = Math.cos(ISO.pitch) * cam.dist;
+  camera.position.set(look.x - Math.sin(ISO.yaw) * h, look.y + Math.sin(ISO.pitch) * cam.dist, look.z - Math.cos(ISO.yaw) * h);
+  camera.fov = ISO.fov;
+  camera.lookAt(look);
+  camera.updateProjectionMatrix();
+  camera.updateMatrixWorld();
+  ndc.set(pose.x, pose.y + 0.7, pose.z);
+  const d = ndc.distanceTo(camera.position);
+  ndc.project(camera);
+  cutaway.value.set(ndc.x, ndc.y, d, 0.36);
+  cutAspect.value = camera.aspect;
+}
+
 const look = new T.Vector3(), want = new T.Vector3(), camLoc = {};
 function moveCamera(dt) {
   const { car, state } = game;
+  const iso = camMode === 0 && state !== 'menu';
+  setView(iso);
   if (state === 'menu') {
     const a = time * 0.22 + 0.6, wide = innerWidth > innerHeight, r = 7.4;
     camera.position.set(pose.x + Math.sin(a) * r, pose.y + 1.9 + Math.sin(time * 0.3) * 0.4, pose.z + Math.cos(a) * r);
@@ -240,22 +301,23 @@ function moveCamera(dt) {
     camera.updateProjectionMatrix();
     return;
   }
+  if (iso) { isoCamera(dt); return; }
   const v = car.speed, sh = Math.sin(pose.heading), ch = Math.cos(pose.heading);
   // La cámara mira entre el rumbo y la dirección real de la marcha: enseña el costado al derrapar.
   const travel = pose.heading - (v > 5 && car.vx > 0 ? clamp(car.driftAngle, -1.1, 1.1) * 0.62 : 0);
   cam.yaw += wrapAngle(travel - cam.yaw) * (1 - Math.exp(-dt * 7));
   const s = Math.sin(cam.yaw), c = Math.cos(cam.yaw);
   let fov = 62 + clamp(v / 50, 0, 1) * 16 + (car.nitroOn ? 9 : 0);
-  if (camMode === 2) {
+  if (camMode === 3) {
     camera.position.set(pose.x + sh * model.eye[1], pose.y + model.eye[0], pose.z + ch * model.eye[1]);
     look.set(pose.x + sh * 20, pose.y + 0.4 + car.slope * 20 * (sh * car.loc.tx + ch * car.loc.tz), pose.z + ch * 20);
     fov += 6;
-  } else if (camMode === 3) {
+  } else if (camMode === 4) {
     camera.position.set(pose.x - s * 13, pose.y + 27, pose.z - c * 13);
     look.set(pose.x + s * 5, pose.y, pose.z + c * 5);
     fov = 52;
   } else {
-    const back = ((camMode === 1 ? 8.4 : 5.7) + v * 0.018) * (camera.aspect < 1 ? 1.55 : 1), up = camMode === 1 ? 3.6 : 2.25;
+    const back = ((camMode === 2 ? 8.4 : 5.7) + v * 0.018) * (camera.aspect < 1 ? 1.55 : 1), up = camMode === 2 ? 3.6 : 2.25;
     want.set(pose.x - s * back, pose.y + up, pose.z - c * back);
     track.locate(want.x, want.z, car.loc.i, camLoc);
     want.y = Math.max(want.y, camLoc.y + 1.3);
@@ -276,7 +338,8 @@ function moveCamera(dt) {
 // --- Bucle
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(0.05, (now - last) / 1000);
+  const ms = now - last, dt = Math.min(0.1, ms / 1000);
+  watchSpeed(ms);
   last = now;
   advance(dt);
   px.render(scene, camera);
@@ -342,9 +405,11 @@ function advance(dt) {
   flash = Math.max(0, flash - dt * 4);
   px.u.flash.value = flash;
   px.u.time.value = time;
-  px.u.speed.value = input.driving ? clamp((car.speed - 27) / 28, 0, 0.6) + (car.nitroOn ? 0.4 : 0) : 0;
+  px.u.speed.value = input.driving ? clamp((car.speed - 30) / 30, 0, camMode ? 0.6 : 0.35) + (car.nitroOn ? 0.4 : 0) : 0;
   sound.update(car, input.driving || state === 'results');
-  if (input.driving) hud.update(game);
+  // El marcador va a 30 Hz: repintar texto con contorno es caro.
+  hudT += dt;
+  if (input.driving && hudT > 0.032) { hudT = 0; hud.update(game); }
 }
 
 // --- Menú
@@ -387,7 +452,7 @@ function syncMenu() {
 
 function syncSettings() {
   $('set-lines').value = cfg.lines; $('set-vol').value = cfg.volume; $('set-music').checked = cfg.music;
-  $('set-assist').value = cfg.assist; $('set-manual').checked = cfg.manual;
+  $('set-assist').value = cfg.assist; $('set-manual').checked = cfg.manual; $('set-quality').value = cfg.quality;
 }
 
 function setup() {
@@ -411,6 +476,7 @@ function setup() {
   dlg.oninput = () => {
     cfg.lines = +$('set-lines').value; cfg.volume = +$('set-vol').value; cfg.music = $('set-music').checked;
     cfg.assist = +$('set-assist').value; cfg.manual = $('set-manual').checked;
+    cfg.quality = $('set-quality').value;
     applySettings();
   };
   addEventListener('resize', () => px.resize(camera));
@@ -427,7 +493,7 @@ async function boot() {
   loadTrack(cfg.track);
   setState('menu');
   $('loading').hidden = true;
-  if (demo) { startRace(); window.__game = { game, advance, px, scene, camera, cfg, loadTrack, loadCar, startRace, cam: (n) => { camMode = n; } }; }
+  if (demo) { startRace(); window.__game = { game, advance, px, scene, camera, cfg, loadTrack, loadCar, startRace, cam: (n) => { camMode = n; }, setQuality }; }
   requestAnimationFrame(frame);
 }
 boot().catch((e) => {

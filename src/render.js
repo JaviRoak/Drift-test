@@ -1,13 +1,19 @@
-// Render pixelado: escena a baja resolución + pasada de normales → contorno de tinta, tramado y color limitado.
+// Render pixelado: una pasada a baja resolución; del buffer de profundidad salen el contorno de tinta y las aristas.
 import * as T from '../vendor/three.module.min.js';
-import { NO_INK } from './geo.js';
 
 const FRAG = `
 #include <common>
 varying vec2 vUv;
-uniform sampler2D tColor, tNormal, tDepth;
-uniform vec2 px; uniform float near, far, speed, time, flash, aspect;
+uniform sampler2D tColor, tDepth;
+uniform vec2 px, tang; uniform float near, far, speed, time, flash, aspect, edge, fade;
 float iz(vec2 uv){ float d = texture2D(tDepth, uv).x; return (far - d*(far-near)) / (near*far); }
+// Normal en espacio de cámara: sobre un plano, 1/z = a·x + b·y - c con (x,y) el rayo del píxel.
+vec3 nrm(vec2 uv, float c, float l, float r, float d, float u){
+  vec2 s = 2.*px*tang;
+  float gx = abs(r-c) < abs(c-l) ? r-c : c-l, gy = abs(u-c) < abs(c-d) ? u-c : c-d;
+  vec2 g = vec2(gx,gy)/s;
+  return normalize(vec3(g, c - dot(g,(uv*2.-1.)*tang)));
+}
 float bayer(vec2 p){
   ivec2 i = ivec2(mod(p,4.)); int k = i.x + i.y*4;
   float m[16] = float[16](0.,8.,2.,10.,12.,4.,14.,6.,3.,11.,1.,9.,15.,7.,13.,5.);
@@ -19,12 +25,18 @@ void main(){
   float c = iz(vUv), z = 1./c;
   vec2 dx = vec2(px.x,0.), dy = vec2(0.,px.y);
   // 1/z es lineal en pantalla sobre un plano: su laplaciano solo salta en las siluetas.
-  float lx = 2.*c - iz(vUv+dx) - iz(vUv-dx), ly = 2.*c - iz(vUv+dy) - iz(vUv-dy);
-  float sil = step(.07, max(lx,ly)*z);
-  vec3 n = texture2D(tNormal, vUv).xyz*2.-1.;
-  vec3 r = texture2D(tNormal, vUv+dx).xyz*2.-1., u = texture2D(tNormal, vUv+dy).xyz*2.-1.;
-  float crease = step(min(dot(n,r), dot(n,u)), .62) * (1.-smoothstep(25.,60.,z));
-  float ink = max(sil*(1.-smoothstep(70.,240.,z)*.85), crease*.6);
+  float l = iz(vUv-dx), r = iz(vUv+dx), d = iz(vUv-dy), u = iz(vUv+dy);
+  float lx = 2.*c - r - l, ly = 2.*c - u - d;
+  float sil = step(edge, max(lx,ly)*z);
+  float crease = 0.;
+  if(z < fade*60.){
+    vec3 n = nrm(vUv, c, l, r, d, u);
+    vec2 a = vUv+dx, b = vUv+dy;
+    float ru = iz(a+dy);
+    vec3 n1 = nrm(a, r, c, iz(a+dx), iz(a-dy), ru), n2 = nrm(b, u, iz(b-dx), ru, c, iz(b+dy));
+    crease = step(min(dot(n,n1), dot(n,n2)), .62) * (1.-smoothstep(25.,60.,z/fade));
+  }
+  float ink = max(sil*(1.-smoothstep(70.,240.,z/fade)*.85), crease*.6);
   col = mix(col, col*vec3(.16,.12,.24), ink);
 
   col = sRGBTransferOETF(vec4(col,1.)).rgb;
@@ -52,11 +64,10 @@ export class PixelRenderer {
     this.r.shadowMap.type = T.BasicShadowMap;
     this.r.setPixelRatio(1);
     this.lines = 270;
-    this.color = new T.WebGLRenderTarget(4, 4, { type: T.HalfFloatType, minFilter: T.NearestFilter, magFilter: T.NearestFilter });
-    this.normal = new T.WebGLRenderTarget(4, 4, { minFilter: T.NearestFilter, magFilter: T.NearestFilter, depthTexture: new T.DepthTexture(4, 4, T.UnsignedIntType) });
-    this.normalMat = new T.MeshNormalMaterial({ side: T.DoubleSide });
+    this.color = new T.WebGLRenderTarget(4, 4, { type: T.HalfFloatType, minFilter: T.NearestFilter, magFilter: T.NearestFilter, depthTexture: new T.DepthTexture(4, 4, T.UnsignedIntType) });
     this.u = {
-      tColor: { value: this.color.texture }, tNormal: { value: this.normal.texture }, tDepth: { value: this.normal.depthTexture },
+      tColor: { value: this.color.texture }, tDepth: { value: this.color.depthTexture },
+      tang: { value: new T.Vector2() }, edge: { value: 0.07 }, fade: { value: 1 },
       px: { value: new T.Vector2() }, near: { value: 0.3 }, far: { value: 900 }, speed: { value: 0 }, time: { value: 0 }, flash: { value: 0 }, aspect: { value: 1 },
     };
     this.quad = new T.Mesh(new T.PlaneGeometry(2, 2), new T.ShaderMaterial({
@@ -77,7 +88,7 @@ export class PixelRenderer {
     this.r.setSize(w, h, false);
     const st = this.r.domElement.style;
     st.width = `${(w * scale) / dpr}px`; st.height = `${(h * scale) / dpr}px`;
-    this.color.setSize(w, h); this.normal.setSize(w, h);
+    this.color.setSize(w, h);
     this.u.px.value.set(1 / w, 1 / h);
     this.u.aspect.value = w / h;
     camera.aspect = w / h;
@@ -87,21 +98,10 @@ export class PixelRenderer {
   render(scene, camera) {
     const { r } = this;
     this.u.near.value = camera.near; this.u.far.value = camera.far;
-    camera.layers.enableAll();
+    const t = Math.tan((camera.fov * Math.PI) / 360);
+    this.u.tang.value.set(t * camera.aspect, t);
     r.setRenderTarget(this.color);
     r.render(scene, camera);
-
-    camera.layers.disable(NO_INK);
-    r.shadowMap.autoUpdate = false;
-    const { fog } = scene;
-    scene.fog = null;
-    scene.overrideMaterial = this.normalMat;
-    r.setRenderTarget(this.normal);
-    r.render(scene, camera);
-    scene.overrideMaterial = null;
-    scene.fog = fog;
-    r.shadowMap.autoUpdate = true;
-
     r.setRenderTarget(null);
     r.render(this.post, this.postCam);
   }

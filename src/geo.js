@@ -8,8 +8,22 @@ ramp.needsUpdate = true;
 export const toon = (o = {}) => new T.MeshToonMaterial({ gradientMap: ramp, ...o });
 export const vertexToon = () => toon({ vertexColors: true });
 
-/** Capa sin contorno: cielo, calcomanías, brillos y chispas. */
-export const NO_INK = 1;
+/** Ventana en la vista aérea: lo que tape al coche no se dibuja. x,y en NDC, z distancia, w radio (0 = apagada). */
+export const cutaway = { value: new T.Vector4(0, 0, 0, 0) };
+export const cutAspect = { value: 1 };
+export function withCutaway(m) {
+  m.onBeforeCompile = (s) => {
+    s.uniforms.cutaway = cutaway;
+    s.uniforms.cutAspect = cutAspect;
+    s.vertexShader = s.vertexShader.replace('void main() {', 'varying vec4 vCut;\nvoid main() {')
+      .replace('#include <project_vertex>', '#include <project_vertex>\nvCut = gl_Position;');
+    s.fragmentShader = s.fragmentShader.replace('void main() {', `varying vec4 vCut; uniform vec4 cutaway; uniform float cutAspect;
+void main() {
+  if (cutaway.w > 0. && vCut.w < cutaway.z - 2.5 && length((vCut.xy / vCut.w - cutaway.xy) * vec2(cutAspect, 1.)) < cutaway.w) discard;`);
+  };
+  m.customProgramCacheKey = () => 'cutaway';
+  return m;
+}
 
 export function rng(seed) {
   let a = seed >>> 0;
@@ -74,6 +88,18 @@ export class Builder {
     g.setAttribute('normal', new T.Float32BufferAttribute(this.n, 3));
     g.setAttribute('color', new T.Float32BufferAttribute(this.c, 3));
     return g;
+  }
+
+  /** Divide los triángulos por celdas para que la cámara pueda descartar lo que no ve. */
+  chunks(size = 130) {
+    const cells = new Map();
+    for (let i = 0; i < this.p.length; i += 9) {
+      const key = `${Math.floor(this.p[i] / size)},${Math.floor(this.p[i + 2] / size)}`;
+      let b = cells.get(key);
+      if (!b) cells.set(key, (b = new Builder()));
+      for (let j = i; j < i + 9; j++) { b.p.push(this.p[j]); b.n.push(this.n[j]); b.c.push(this.c[j]); }
+    }
+    return [...cells.values()];
   }
 
   mesh(material = vertexToon()) { return new T.Mesh(this.geometry(), material); }

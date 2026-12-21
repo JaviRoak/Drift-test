@@ -1,6 +1,6 @@
 // Escenario: terreno, carretera, vallas y decorado de cada circuito.
 import * as T from '../vendor/three.module.min.js';
-import { Builder, toon, vertexToon, canvasTexture, rng, NO_INK } from './geo.js';
+import { Builder, toon, vertexToon, canvasTexture, rng, withCutaway } from './geo.js';
 import { RUNOFF } from './track.js';
 
 const smooth = (t) => { t = Math.min(1, Math.max(0, t)); return t * t * (3 - 2 * t); };
@@ -31,13 +31,14 @@ export class World {
     this.makeCones();
   }
 
-  add(mesh, { cast = false, receive = false, ink = true } = {}) {
+  add(mesh, { cast = false, receive = false} = {}) {
     mesh.castShadow = cast;
     mesh.receiveShadow = receive;
-    if (!ink) mesh.layers.set(NO_INK);
     this.group.add(mesh);
     return mesh;
   }
+
+  addChunks(b, opts, mat = vertexToon()) { for (const c of b.chunks()) this.add(c.mesh(mat), opts); }
 
   lights() {
     const { th } = this;
@@ -78,7 +79,7 @@ export class World {
           gl_FragColor = vec4(col,1.);
         }`,
     });
-    this.dome = this.add(new T.Mesh(new T.SphereGeometry(700, 24, 16), mat), { ink: false });
+    this.dome = this.add(new T.Mesh(new T.SphereGeometry(700, 24, 16), mat));
     this.dome.renderOrder = -10;
     this.dome.frustumCulled = false;
     if (th.night) return;
@@ -91,7 +92,7 @@ export class World {
       const a = (i / 16) * 6.28 + this.rand() * 0.3, r = 330 + this.rand() * 120;
       items.push({ x: Math.cos(a) * r, y: 95 + this.rand() * 70, z: Math.sin(a) * r, ry: -a + Math.PI / 2, s: 1.3 + this.rand() * 1.5 });
     }
-    this.scatter(b, items, { material: toon({ vertexColors: true, fog: false, emissive: '#8f8fa8' }), cast: false, ink: false });
+    this.scatter(b, items, { material: toon({ vertexColors: true, fog: false, emissive: '#8f8fa8' }), cast: false });
   }
 
   /** Distancia al borde del asfalto y altura base del terreno. */
@@ -140,7 +141,7 @@ export class World {
       const a = P[j * (N + 1) + i], c = P[j * (N + 1) + i + 1], d = P[(j + 1) * (N + 1) + i], e = P[(j + 1) * (N + 1) + i + 1];
       face(a, d, c); face(c, d, e);
     }
-    this.add(b.mesh(), { receive: true });
+    this.addChunks(b, { receive: true });
     if (th.sea) {
       this.water = this.add(new T.Mesh(new T.PlaneGeometry(1800, 1800).rotateX(-Math.PI / 2), new T.ShaderMaterial({
         fog: false, uniforms: { t: { value: 0 }, a: { value: new T.Color('#1fa9d6') }, b: { value: new T.Color('#46cbe4') }, w: { value: new T.Color('#f4ffff') }, fc: { value: new T.Color(th.fog[0]) } },
@@ -201,7 +202,7 @@ export class World {
 
     const sh = new Builder();
     for (const side of [1, -1]) this.sweep(sh, side, [[0, 0], [0.6, 0], [3.2, -0.3], [8, -1.3]], th.shoulder);
-    this.add(sh.mesh(), { receive: true });
+    this.addChunks(sh, { receive: true });
 
     const dec = new Builder();
     const white = th.night ? '#e9e6ff' : '#fbf7ee', tight = (i) => Math.abs(track.at(i).k) > 1 / 75;
@@ -228,7 +229,7 @@ export class World {
       dec.quad(v(c, r2), v(c + 1, r2), v(c + 1, r2 + 1), v(c, r2 + 1), (r2 + c) % 2 ? '#23213a' : '#ffffff');
     }
     const m = toon({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
-    this.add(dec.mesh(m), { receive: true, ink: false });
+    this.addChunks(dec, { receive: true }, m);
   }
 
   rails() {
@@ -245,7 +246,7 @@ export class World {
     }
     const mat = vertexToon();
     mat.side = T.DoubleSide;
-    this.add(b.mesh(mat), { cast: true, receive: true });
+    this.addChunks(b, { cast: true, receive: true }, mat);
     if (th.night) return;
     const post = new Builder().box(0.16, 1.1, 0.16, '#a59fb3', 0, 0.2, 0), items = [];
     for (let i = 0; i < track.n; i += 2) for (const side of [1, -1]) items.push(this.beside(i, side, o + 0.32, -0.3));
@@ -259,20 +260,31 @@ export class World {
     return { x: c.x + c.nx * w, y: c.y + dy, z: c.z + c.nz * w, ry: Math.atan2(-c.tx, -c.tz), s: 1 };
   }
 
-  scatter(builder, items, { material = vertexToon(), cast = true, ink = true } = {}) {
+  scatter(builder, items, { material = withCutaway(vertexToon()), cast = true, split = true } = {}) {
     if (!items.length) return null;
-    const mesh = new T.InstancedMesh(builder.geometry ? builder.geometry() : builder, material, items.length);
+    const geo = builder.geometry ? builder.geometry() : builder;
+    const cells = new Map();
+    for (const p of items) {
+      const key = split ? `${Math.floor(p.x / 130)},${Math.floor(p.z / 130)}` : '';
+      if (!cells.has(key)) cells.set(key, []);
+      cells.get(key).push(p);
+    }
     const o = new T.Object3D();
-    items.forEach((p, i) => {
-      o.position.set(p.x, p.y, p.z);
-      o.rotation.set(p.rx || 0, p.ry || 0, p.rz || 0);
-      if (Array.isArray(p.s)) o.scale.set(...p.s); else o.scale.setScalar(p.s ?? 1);
-      o.updateMatrix();
-      mesh.setMatrixAt(i, o.matrix);
-      if (p.color) mesh.setColorAt(i, new T.Color(p.color));
-    });
-    mesh.computeBoundingSphere();
-    return this.add(mesh, { cast, receive: false, ink });
+    let mesh;
+    for (const list of cells.values()) {
+      mesh = new T.InstancedMesh(geo, material, list.length);
+      list.forEach((p, i) => {
+        o.position.set(p.x, p.y, p.z);
+        o.rotation.set(p.rx || 0, p.ry || 0, p.rz || 0);
+        if (Array.isArray(p.s)) o.scale.set(...p.s); else o.scale.setScalar(p.s ?? 1);
+        o.updateMatrix();
+        mesh.setMatrixAt(i, o.matrix);
+        if (p.color) mesh.setColorAt(i, new T.Color(p.color));
+      });
+      mesh.computeBoundingSphere();
+      this.add(mesh, { cast });
+    }
+    return mesh;
   }
 
   /** Puntos aleatorios a cierta distancia del asfalto. */
@@ -297,7 +309,7 @@ export class World {
       b.box(1.3, 0.9, 1.3, '#fff8ee', s * w, 0.2, 0);
     }
     b.box(w * 2 + 0.6, 0.35, 0.7, post, 0, 5.1, 0).box(w * 2 + 0.6, 0.35, 0.7, post, 0, 6.9, 0);
-    const mesh = this.add(b.mesh(), { cast: true });
+    const mesh = this.add(b.mesh(withCutaway(vertexToon())), { cast: true });
     const ry = Math.atan2(c.tx, c.tz);
     mesh.position.set(c.x, c.y, c.z);
     mesh.rotation.y = ry;
@@ -310,7 +322,7 @@ export class World {
       x.fillStyle = '#ffd23f'; x.font = '20px Jersey'; x.textAlign = 'center'; x.textBaseline = 'middle';
       x.fillText('¡DERRAPE!', W / 2, H / 2 + 1);
     });
-    const sign = this.add(new T.Mesh(new T.PlaneGeometry(w * 2, 1.5), new T.MeshBasicMaterial({ map: tex, side: T.DoubleSide })));
+    const sign = this.add(new T.Mesh(new T.PlaneGeometry(w * 2, 1.5), withCutaway(new T.MeshBasicMaterial({ map: tex, side: T.DoubleSide }))));
     sign.position.set(c.x - c.tx * 0.4, c.y + 6, c.z - c.tz * 0.4);
     sign.rotation.y = ry + Math.PI;
   }
@@ -391,7 +403,7 @@ export class World {
       }
     }
     for (const a of [0, 2, 4]) palm.box(0.35, 0.35, 0.35, '#7a4a2b', 0.75 + Math.cos(a) * 0.35, 6.1, Math.sin(a) * 0.35);
-    const mat = vertexToon();
+    const mat = withCutaway(vertexToon());
     mat.side = T.DoubleSide;
     this.scatter(palm, this.spots(230, RUNOFF + 5, 80), { material: mat });
 
@@ -427,49 +439,59 @@ export class World {
       }
     }));
     win.forEach((t) => { t.wrapS = t.wrapT = T.RepeatWrapping; });
-    const placed = [], geo = [[], [], []];
+    const placed = [];
+    // Dos juegos de edificios: rascacielos para las cámaras a ras de suelo y bajos para la aérea.
+    const sets = [0, 1].map(() => ({ geo: [[], [], []], caps: new Builder(), neon: new Builder() }));
     const tones = ['#554f8c', '#6a4f97', '#3f5590', '#7a4a86', '#4a4580'];
-    const caps = new Builder(), neon = new Builder();
-    const tryAt = (x, z, w, d, h, ry) => {
+    const tryAt = (x, z, w, d, tall, ry) => {
       const r = Math.hypot(w, d) / 2;
       const f = this.field(x, z);
       if (f.d < r + RUNOFF + 1.5) return;
       for (const p of placed) if (Math.hypot(p.x - x, p.z - z) < (p.r + r) * 0.86) return;
       placed.push({ x, z, r });
       const k = (rand() * 3) | 0, tone = new T.Color(tones[(rand() * tones.length) | 0]);
-      const g = new T.BoxGeometry(w, h, d).toNonIndexed(), uv = g.attributes.uv, nm = g.attributes.normal, col = [];
-      for (let i = 0; i < uv.count; i++) {
-        const side = Math.abs(nm.getX(i)) > 0.5 ? d : w;
-        if (Math.abs(nm.getY(i)) > 0.5) uv.setXY(i, 0, 0); else uv.setXY(i, (uv.getX(i) * Math.round(side / 2.5)) / 4, (uv.getY(i) * Math.round(h / 3)) / 8);
-        col.push(tone.r, tone.g, tone.b);
-      }
-      g.setAttribute('color', new T.Float32BufferAttribute(col, 3));
-      g.rotateY(ry); g.translate(x, h / 2 - 1.2, z);
-      geo[k].push(g);
-      caps.box(w * 0.5, 2, d * 0.5, '#8a80c0', x, h - 0.4, z, 0, ry, 0).box(w + 0.5, 0.6, d + 0.5, '#8a80c0', x, h - 1.2, z, 0, ry, 0);
-      if (rand() < 0.6) {
-        const c = ['#ff3d9a', '#39e6ff', '#ffd23f', '#8dff6a'][(rand() * 4) | 0];
-        const sx = Math.sin(ry), cz = Math.cos(ry);
-        for (const s of [1, -1]) neon.box(1.1, h * 0.35, 0.4, c, x + sx * (d / 2 + 0.3) * s + cz * w * 0.3, h * 0.5, z + cz * (d / 2 + 0.3) * s - sx * w * 0.3, 0, ry, 0);
-      }
+      const neonCol = rand() < 0.6 ? ['#ff3d9a', '#39e6ff', '#ffd23f', '#8dff6a'][(rand() * 4) | 0] : null;
+      sets.forEach(({ geo, caps, neon }, low) => {
+        const h = low ? 5 + (tall % 7) : tall;
+        const g = new T.BoxGeometry(w, h, d).toNonIndexed(), uv = g.attributes.uv, nm = g.attributes.normal, col = [];
+        for (let i = 0; i < uv.count; i++) {
+          const side = Math.abs(nm.getX(i)) > 0.5 ? d : w;
+          if (Math.abs(nm.getY(i)) > 0.5) uv.setXY(i, 0, 0); else uv.setXY(i, (uv.getX(i) * Math.round(side / 2.5)) / 4, (uv.getY(i) * Math.round(h / 3)) / 8);
+          col.push(tone.r, tone.g, tone.b);
+        }
+        g.setAttribute('color', new T.Float32BufferAttribute(col, 3));
+        g.rotateY(ry); g.translate(x, h / 2 - 1.2, z);
+        geo[k].push(g);
+        caps.box(w * 0.5, 2, d * 0.5, '#8a80c0', x, h - 0.4, z, 0, ry, 0).box(w + 0.5, 0.6, d + 0.5, '#8a80c0', x, h - 1.2, z, 0, ry, 0);
+        if (neonCol) {
+          const sx = Math.sin(ry), cz = Math.cos(ry);
+          for (const s of [1, -1]) neon.box(1.1, h * 0.35, 0.4, neonCol, x + sx * (d / 2 + 0.3) * s + cz * w * 0.3, h * 0.5, z + cz * (d / 2 + 0.3) * s - sx * w * 0.3, 0, ry, 0);
+        }
+      });
     };
     for (let i = 0; i < track.n; i += 3) for (const side of [1, -1]) {
       const c = track.at(i), w = 9 + rand() * 8, d = 9 + rand() * 6, off = c.hw + RUNOFF + 2.5 + Math.hypot(w, d) / 2 + rand() * 3;
       tryAt(c.x + c.nx * off * side, c.z + c.nz * off * side, w, d, 12 + rand() * 26, Math.atan2(c.nx, c.nz));
     }
     for (let i = 0; i < 260; i++) tryAt((rand() - 0.5) * 620, (rand() - 0.5) * 620, 14 + rand() * 12, 14 + rand() * 12, 25 + rand() * 60, 0);
-    geo.forEach((list, k) => {
-      const g = new T.BufferGeometry();
-      for (const name of ['position', 'normal', 'uv', 'color']) {
-        const size = name === 'uv' ? 2 : 3, all = new Float32Array(list.reduce((s, q) => s + q.attributes[name].array.length, 0));
-        let o = 0;
-        for (const q of list) { all.set(q.attributes[name].array, o); o += q.attributes[name].array.length; }
-        g.setAttribute(name, new T.BufferAttribute(all, size));
-      }
-      this.add(new T.Mesh(g, toon({ vertexColors: true, emissiveMap: win[k], emissive: '#ffffff', emissiveIntensity: 0.95 })), { receive: true });
+    this.skyline = sets.map(({ geo, caps, neon }) => {
+      const group = new T.Group(), put = (m) => group.add(m);
+      this.group.add(group);
+      geo.forEach((list, k) => {
+        const g = new T.BufferGeometry();
+        for (const name of ['position', 'normal', 'uv', 'color']) {
+          const size = name === 'uv' ? 2 : 3, all = new Float32Array(list.reduce((s, q) => s + q.attributes[name].array.length, 0));
+          let o = 0;
+          for (const q of list) { all.set(q.attributes[name].array, o); o += q.attributes[name].array.length; }
+          g.setAttribute(name, new T.BufferAttribute(all, size));
+        }
+        put(new T.Mesh(g, withCutaway(toon({ vertexColors: true, emissiveMap: win[k], emissive: '#ffffff', emissiveIntensity: 0.95 }))));
+      });
+      put(caps.mesh(withCutaway(vertexToon())));
+      put(neon.mesh(withCutaway(new T.MeshBasicMaterial({ vertexColors: true }))));
+      return group;
     });
-    this.add(caps.mesh());
-    this.add(neon.mesh(new T.MeshBasicMaterial({ vertexColors: true })));
+    this.setAerial(true);
 
     // Farolas con su charco de luz
     const lamp = new Builder().box(0.2, 6.5, 0.2, '#8d86c9', 0, 3, 0).box(0.2, 0.2, 2.6, '#8d86c9', 0, 6.2, 1.2);
@@ -486,9 +508,13 @@ export class World {
     this.scatter(bulb, at, { material: new T.MeshBasicMaterial({ vertexColors: true }), cast: false });
     const disc = new T.CircleGeometry(6.5, 14).rotateX(-Math.PI / 2);
     for (const s of [1, 0.6]) this.scatter(disc, pool.map((p) => ({ ...p, y: p.y + (1 - s) * 0.05, s })), {
-      cast: false, ink: false,
+      cast: false,
       material: new T.MeshBasicMaterial({ color: '#ffca7a', transparent: true, opacity: 0.17, blending: T.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
     });
+  }
+
+  setAerial(on) {
+    if (this.skyline) { this.skyline[0].visible = !on; this.skyline[1].visible = on; }
   }
 
   crowd() {
@@ -508,7 +534,7 @@ export class World {
     };
     group(4, 1, 9); group(4, -1, 9);
     track.apexes.forEach((a, j) => { if (j % 2 === 0) group(a.i, -a.side, 6); });
-    this.fanMesh = this.scatter(b, items);
+    this.fanMesh = this.scatter(b, items, { split: false });
     this.fans = items.map((p) => ({ ...p, f: rand() * 6 }));
   }
 
@@ -520,7 +546,7 @@ export class World {
       for (const d of [-9, -7, 7, 9]) this.pushCone(this.beside(a.i + d, a.side, 1.2), a.i + d);
     });
     for (let i = 0; i < track.n; i += 3) if (track.at(i).hw > 10.6) this.pushCone(this.beside(i, 1, -track.at(i).hw), i);
-    this.coneMesh = this.scatter(b, this.cones);
+    this.coneMesh = this.scatter(b, this.cones, { split: false });
     this.coneMesh.frustumCulled = false;
   }
 
@@ -569,7 +595,7 @@ export class World {
 
     const o = (this._o ??= new T.Object3D());
     this.fans.forEach((p, i) => {
-      if ((p.x - focus.x) ** 2 + (p.z - focus.z) ** 2 > 8100) return;
+      if ((p.x - focus.x) ** 2 + (p.z - focus.z) ** 2 > 4900) return;
       const hop = Math.abs(Math.sin(time * (4 + excite * 5) + p.f)) * (0.1 + excite * 0.55);
       o.position.set(p.x, p.y + hop, p.z); o.rotation.set(0, p.ry, 0); o.updateMatrix();
       this.fanMesh.setMatrixAt(i, o.matrix);
