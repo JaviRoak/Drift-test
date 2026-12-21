@@ -3,7 +3,7 @@
 :root {
   color-scheme: light;
   --ink: #1b1830; --paper: #fffaf0; --hot: #ff7a1a; --sun: #ffd23f; --red: #ff3d5e; --mint: #4be3a0; --sky: #39c6ff;
-  --out: -2px -2px 0 var(--ink), 2px -2px 0 var(--ink), -2px 2px 0 var(--ink), 2px 2px 0 var(--ink), 0 -2px 0 var(--ink), 0 2px 0 var(--ink), -2px 0 0 var(--ink), 2px 0 0 var(--ink), 3px 5px 0 var(--ink);
+  --out: -2px -2px 0 var(--ink), 2px -2px 0 var(--ink), -2px 2px 0 var(--ink), 2px 2px 0 var(--ink), 3px 5px 0 var(--ink);
   --l: env(safe-area-inset-left, 0px); --r: env(safe-area-inset-right, 0px); --t: env(safe-area-inset-top, 0px); --b: env(safe-area-inset-bottom, 0px);
 }
 * { box-sizing: border-box; min-width: 0; }

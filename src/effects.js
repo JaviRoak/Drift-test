@@ -125,6 +125,7 @@ export class Effects {
       const b = [x + nx, y, z + nz, x - nx, y, z - nz];
       if (a) {
         k.pos.array.set([...a, ...b], k.i * 12);
+        k.pos.addUpdateRange(k.i * 12, 12);
         k.i = (k.i + 1) % SKID;
         k.pos.needsUpdate = true;
       }
@@ -132,7 +133,7 @@ export class Effects {
     });
   }
 
-  clearSkids() { this.skids.forEach((k) => { k.pos.array.fill(0); k.pos.needsUpdate = true; k.last = null; }); }
+  clearSkids() { this.skids.forEach((k) => { k.pos.array.fill(0); k.pos.clearUpdateRanges(); k.pos.needsUpdate = true; k.last = null; }); }
 
   update(dt, time, cam) {
     this.smoke.update(dt, (t) => (t < 0.35 ? 0.35 + (t / 0.35) * 0.65 : Math.sqrt(1 - (t - 0.35) / 0.65)), cam);

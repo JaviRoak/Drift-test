@@ -2,7 +2,7 @@
 
 Simulador de conducción y drift en 3D pixelado, con contorno de tinta y efectos de cómic. Funciona en el navegador, sin instalación ni compilación.
 
-![Vista isométrica de un derrape en Bahía Caracola](docs/captura.png)
+![Vista isométrica de Monte Sakura](docs/captura.png)
 
 ## Jugar en local
 
@@ -28,7 +28,6 @@ Abre <http://localhost:8080>. Hace falta un servidor (los módulos ES no cargan 
 | Freno de mano | Espacio | A |
 | Nitro (se carga derrapando) | Mayús o N | X |
 | Cambio manual (se activa en Ajustes) | Q / E | LB / RB |
-| Cámara (isométrica, persecución, lejana, capó, cenital) | C | Y |
 | Volver a pista | R | Select |
 | Música / Pausa | M / P o Esc | – / Start |
 
@@ -42,7 +41,7 @@ En pantallas táctiles aparecen botones.
 | --- | --- |
 | `src/physics.js` | Neumáticos, motor, cambio, transferencia de carga y choques (120 Hz, 4 subpasos) |
 | `src/track.js`, `src/tracks.js` | Geometría de los trazados y sus datos |
-| `src/world.js`, `src/carmodel.js` | Escenarios y coches generados por código |
+| `src/world.js`, `src/props.js`, `src/carmodel.js` | Escenarios y coches generados por código |
 | `src/render.js` | Baja resolución, contorno, tramado y líneas de velocidad |
 | `src/score.js` | Puntuación y combos |
 | `src/main.js` | Bucle, modos, cámaras y menús |

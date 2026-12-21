@@ -22,7 +22,7 @@
   <div id="big" aria-live="assertive"></div>
   <canvas id="map" width="96" height="96" aria-hidden="true"></canvas>
   <div id="dash"><canvas id="gauge" width="96" height="96" aria-hidden="true"></canvas><b id="speed">0</b><small>km/h</small><span id="gear">1</span><div class="bar"><i id="nitro"></i></div></div>
-  <div id="corner"><button id="btn-cam" type="button">Cámara</button><button id="btn-pause" type="button">Pausa</button></div>
+  <div id="corner"><button id="btn-pause" type="button">Pausa</button></div>
   <div id="pads">
     <div><button data-touch="left" aria-label="Izquierda">◀</button><button data-touch="right" aria-label="Derecha">▶</button></div>
     <div><button data-touch="nitro" class="s">Nitro</button><button data-touch="hand" class="s">Freno de mano</button><button data-touch="brake">Freno</button><button data-touch="gas" class="gas">Gas</button></div>
@@ -35,7 +35,8 @@
   <section><h2>Circuito</h2><div class="opts" id="tracks"></div><p id="track-desc"></p></section>
   <section><h2>Modo</h2><div class="opts" id="modes"></div><p id="mode-desc"></p></section>
   <div class="row"><button id="start" class="go" type="button">¡A la pista!</button><button type="button" data-open-settings>Ajustes</button></div>
-  <p class="keys"><kbd>WASD</kbd> o flechas: conducir · <kbd>Espacio</kbd>: freno de mano · <kbd>Mayús</kbd>: nitro · <kbd>C</kbd>: cámara · <kbd>R</kbd>: volver a pista · <kbd>P</kbd>: pausa</p>
+  <p class="keys" id="nogpu" hidden>Tu navegador no está usando la tarjeta gráfica y el juego irá a tirones. Activa la aceleración por hardware en sus ajustes.</p>
+  <p class="keys"><kbd>WASD</kbd> o flechas: conducir · <kbd>Espacio</kbd>: freno de mano · <kbd>Mayús</kbd>: nitro · <kbd>R</kbd>: volver a pista · <kbd>P</kbd>: pausa</p>
 </main>
 
 <div id="pause" class="sheet"><div>

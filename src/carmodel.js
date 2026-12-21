@@ -112,7 +112,7 @@ export class CarModel {
 
     this.paint = toon({ vertexColors: true, color: paint });
     const shell = P.mesh(this.paint), trim = D.mesh();
-    shell.castShadow = trim.castShadow = shell.receiveShadow = true;
+    shell.receiveShadow = true;
     this.body.add(shell, trim);
 
     // Luces
@@ -136,7 +136,6 @@ export class CarModel {
     const tg = tyre.geometry(), tm = vertexToon();
     for (const z of [AXLE_F, AXLE_R]) for (const s of [1, -1]) {
       const pivot = new T.Group(), m = new T.Mesh(tg, tm);
-      m.castShadow = true;
       pivot.position.set(s * (w - 0.07), R, z);
       pivot.add(m);
       this.root.add(pivot);
@@ -163,9 +162,46 @@ export class CarModel {
     }
     this.w = w;
     this.R = R;
-    this.eye = [S.belt + 0.32, S.cab[0] + 0.15]; // cámara de capó: altura y avance
+    const [z0, z1, z2, z3] = S.cab, top = w - 0.2;
+    this.outline = [[w, 0.2, S.f], [w, S.hood, S.f - 0.2], [w, 0.2, S.r], [w, S.deck, S.r], [w, S.belt, z0], [w, S.belt, z3], [top, S.roof, z1], [top, S.roof, z2]]
+      .flatMap(([a, b, c]) => [[a, b, c], [-a, b, c]]);
     this.roll = this.pitch = this.rv = this.pv = 0;
     this.flash = 0;
+  }
+
+  /** Sombra del coche: envolvente convexa de su silueta proyectada en el suelo. Mucho más barata que un mapa de sombras por fotograma. */
+  shadow(sun, car, pose) {
+    if (!this.blob) {
+      const g = new T.BufferGeometry();
+      g.setAttribute('position', new T.BufferAttribute(new Float32Array(48), 3).setUsage(T.DynamicDrawUsage));
+      this.blob = new T.Mesh(g, new T.MeshBasicMaterial({ color: '#141026', transparent: true, opacity: 0.42, depthWrite: false, side: T.DoubleSide, polygonOffset: true, polygonOffsetFactor: -5, polygonOffsetUnits: -5 }));
+      this.blob.frustumCulled = false;
+      this.blob.renderOrder = 2;
+      const idx = [];
+      for (let i = 1; i < 15; i++) idx.push(0, i, i + 1);
+      g.setIndex(idx);
+      this.root.parent.add(this.blob);
+    }
+    const sh = Math.sin(pose.heading), ch = Math.cos(pose.heading), kx = sun.x / sun.y, kz = sun.z / sun.y;
+    const pts = this.outline.map(([x, y, z]) => [sh * z + ch * x - kx * y, ch * z - sh * x - kz * y]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const half = (list) => {
+      const h = [];
+      for (const p of list) {
+        while (h.length > 1) {
+          const a = h[h.length - 2], b = h[h.length - 1];
+          if ((b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) > 0) break;
+          h.pop();
+        }
+        h.push(p);
+      }
+      h.pop();
+      return h;
+    };
+    const hull = [...half(pts), ...half(pts.reverse())], at = this.blob.geometry.attributes.position, { tx, tz } = car.loc;
+    hull.slice(0, 16).forEach(([x, z], i) => at.setXYZ(i, x, 0.04 + car.slope * (x * tx + z * tz), z));
+    this.blob.geometry.setDrawRange(0, Math.max(0, hull.length - 2) * 3);
+    at.needsUpdate = true;
+    this.blob.position.set(pose.x, pose.y, pose.z);
   }
 
   setPaint(c) { this.paint.color.set(c); }
@@ -202,5 +238,6 @@ export class CarModel {
   dispose() {
     this.root.traverse((m) => { m.geometry?.dispose(); m.material?.dispose(); });
     this.root.removeFromParent();
+    if (this.blob) { this.blob.geometry.dispose(); this.blob.material.dispose(); this.blob.removeFromParent(); }
   }
 }

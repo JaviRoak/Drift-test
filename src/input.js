@@ -3,7 +3,7 @@ const KEYS = {
   KeyW: 'gas', ArrowUp: 'gas', KeyS: 'brake', ArrowDown: 'brake', KeyA: 'left', ArrowLeft: 'left', KeyD: 'right', ArrowRight: 'right',
   Space: 'hand', ShiftLeft: 'nitro', ShiftRight: 'nitro', KeyN: 'nitro',
 };
-const ACTIONS = { KeyE: 'up', KeyQ: 'down', KeyC: 'camera', KeyR: 'reset', KeyM: 'music', Escape: 'pause', KeyP: 'pause' };
+const ACTIONS = { KeyE: 'up', KeyQ: 'down', KeyR: 'reset', KeyM: 'music', Escape: 'pause', KeyP: 'pause' };
 
 export class Input {
   constructor(onAction) {
@@ -55,7 +55,7 @@ export class Input {
       const b = (i) => gp.buttons[i]?.value ?? 0, x = gp.axes[0] ?? 0;
       axis = Math.abs(x) > 0.12 ? -Math.sign(x) * ((Math.abs(x) - 0.12) / 0.88) ** 1.3 : 0;
       gas = b(7); brake = b(6); hand = b(0) > 0.5; nitro = b(2) > 0.5;
-      for (const [i, a] of [[5, 'up'], [4, 'down'], [3, 'camera'], [8, 'reset'], [9, 'pause']]) {
+      for (const [i, a] of [[5, 'up'], [4, 'down'], [8, 'reset'], [9, 'pause']]) {
         const on = b(i) > 0.5;
         if (on && !this.pad[i]) this.act(a);
         this.pad[i] = on;

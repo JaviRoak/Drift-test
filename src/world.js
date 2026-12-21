@@ -1,6 +1,7 @@
 // Escenario: terreno, carretera, vallas y decorado de cada circuito.
 import * as T from '../vendor/three.module.min.js';
 import { Builder, toon, vertexToon, canvasTexture, rng, withCutaway } from './geo.js';
+import * as P from './props.js';
 import { RUNOFF } from './track.js';
 
 const smooth = (t) => { t = Math.min(1, Math.max(0, t)); return t * t * (3 - 2 * t); };
@@ -13,6 +14,8 @@ export class World {
     this.th = track.def.theme;
     this.rand = rng(track.def.id.length * 7919 + 17);
     this.group = new T.Group();
+    this.cells = new Map();
+    this.taken = new Map();
     this.cones = [];
     this.fans = [];
     let area = 0;
@@ -26,9 +29,11 @@ export class World {
     this.rails();
     this.gantry();
     this.signs();
+    this.paddock();
     ({ sakura: () => this.sakura(), beach: () => this.beach(), city: () => this.city() })[this.th.scenery]();
     this.crowd();
     this.makeCones();
+    this.bake();
   }
 
   add(mesh, { cast = false, receive = false} = {}) {
@@ -47,7 +52,7 @@ export class World {
     this.sunDir = new T.Vector3(...th.sunDir).normalize();
     sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
-    Object.assign(sun.shadow.camera, { left: -48, right: 48, top: 48, bottom: -48, near: 1, far: 260 });
+    Object.assign(sun.shadow.camera, { left: -64, right: 64, top: 64, bottom: -64, near: 1, far: 260 });
     sun.shadow.bias = -0.0015;
     sun.shadow.normalBias = 0.06;
     this.group.add(hemi, sun, sun.target);
@@ -92,7 +97,7 @@ export class World {
       const a = (i / 16) * 6.28 + this.rand() * 0.3, r = 330 + this.rand() * 120;
       items.push({ x: Math.cos(a) * r, y: 95 + this.rand() * 70, z: Math.sin(a) * r, ry: -a + Math.PI / 2, s: 1.3 + this.rand() * 1.5 });
     }
-    this.scatter(b, items, { material: toon({ vertexColors: true, fog: false, emissive: '#8f8fa8' }), cast: false });
+    this.instanced(b.geometry(), items, toon({ vertexColors: true, fog: false, emissive: '#8f8fa8' }));
   }
 
   /** Distancia al borde del asfalto y altura base del terreno. */
@@ -260,45 +265,145 @@ export class World {
     return { x: c.x + c.nx * w, y: c.y + dy, z: c.z + c.nz * w, ry: Math.atan2(-c.tx, -c.tz), s: 1 };
   }
 
-  scatter(builder, items, { material = withCutaway(vertexToon()), cast = true, split = true } = {}) {
-    if (!items.length) return null;
-    const geo = builder.geometry ? builder.geometry() : builder;
-    const cells = new Map();
-    for (const p of items) {
-      const key = split ? `${Math.floor(p.x / 130)},${Math.floor(p.z / 130)}` : '';
-      if (!cells.has(key)) cells.set(key, []);
-      cells.get(key).push(p);
-    }
-    const o = new T.Object3D();
-    let mesh;
-    for (const list of cells.values()) {
-      mesh = new T.InstancedMesh(geo, material, list.length);
-      list.forEach((p, i) => {
-        o.position.set(p.x, p.y, p.z);
-        o.rotation.set(p.rx || 0, p.ry || 0, p.rz || 0);
-        if (Array.isArray(p.s)) o.scale.set(...p.s); else o.scale.setScalar(p.s ?? 1);
-        o.updateMatrix();
-        mesh.setMatrixAt(i, o.matrix);
-        if (p.color) mesh.setColorAt(i, new T.Color(p.color));
-      });
-      mesh.computeBoundingSphere();
-      this.add(mesh, { cast });
-    }
-    return mesh;
+  /** InstancedMesh, solo para lo que se mueve o es transparente. */
+  instanced(geo, items, material = vertexToon()) {
+    const mesh = new T.InstancedMesh(geo, material, items.length), o = new T.Object3D();
+    items.forEach((p, i) => {
+      o.position.set(p.x, p.y, p.z);
+      o.rotation.set(0, p.ry || 0, 0);
+      o.scale.setScalar(p.s ?? 1);
+      o.updateMatrix();
+      mesh.setMatrixAt(i, o.matrix);
+      if (p.color) mesh.setColorAt(i, new T.Color(p.color));
+    });
+    mesh.frustumCulled = false;
+    return this.add(mesh);
   }
 
-  /** Puntos aleatorios a cierta distancia del asfalto. */
-  spots(count, min, max, ok) {
-    const out = [];
-    for (let k = 0; k < count * 14 && out.length < count; k++) {
-      const x = (this.rand() - 0.5) * 640, z = (this.rand() - 0.5) * 640;
+  /** Apunta copias de un objeto; `bake` las funde después en una malla por zona. kind: 'solid', 'flat' (sin sombra) o 'glow'. */
+  scatter(builder, items, kind = 'solid') {
+    const geo = { p: builder.p, n: builder.n, c: builder.c };
+    for (const it of items) {
+      const key = `${kind}|${Math.floor(it.x / 72)}|${Math.floor(it.z / 72)}`;
+      if (!this.cells.has(key)) this.cells.set(key, []);
+      this.cells.get(key).push([geo, it]);
+    }
+  }
+
+  bake() {
+    const mats = { solid: withCutaway(vertexToon(), true), glow: withCutaway(new T.MeshBasicMaterial({ vertexColors: true }), true) };
+    mats.solid.side = T.DoubleSide;
+    mats.flat = mats.solid;
+    const m = new T.Matrix4(), q = new T.Quaternion(), e = new T.Euler(), v = new T.Vector3(), s = new T.Vector3(), tint = new T.Color();
+    for (const [key, list] of this.cells) {
+      const total = list.reduce((n, [g]) => n + g.p.length, 0);
+      const pos = new Float32Array(total), nor = new Int8Array(total), col = new Uint8Array(total);
+      let o = 0;
+      for (const [g, it] of list) {
+        q.setFromEuler(e.set(it.rx || 0, it.ry || 0, it.rz || 0));
+        if (Array.isArray(it.s)) s.set(...it.s); else s.setScalar(it.s ?? 1);
+        m.compose(v.set(it.x, it.y, it.z), q, s);
+        tint.set(it.color || '#ffffff');
+        const t = [tint.r, tint.g, tint.b];
+        for (let i = 0; i < g.p.length; i += 3) {
+          v.set(g.p[i], g.p[i + 1], g.p[i + 2]).applyMatrix4(m).toArray(pos, o + i);
+          v.set(g.n[i], g.n[i + 1], g.n[i + 2]).applyQuaternion(q);
+          for (let a = 0; a < 3; a++) {
+            nor[o + i + a] = v.getComponent(a) * 127;
+            // Raíz cuadrada para no perder los tonos oscuros en 8 bits; el sombreador la deshace.
+            col[o + i + a] = Math.sqrt(Math.min(1, g.c[i + a] * t[a])) * 255;
+          }
+        }
+        o += g.p.length;
+      }
+      const g = new T.BufferGeometry();
+      g.setAttribute('position', new T.BufferAttribute(pos, 3));
+      g.setAttribute('normal', new T.BufferAttribute(nor, 3, true));
+      g.setAttribute('color', new T.BufferAttribute(col, 3, true));
+      const kind = key.split('|')[0];
+      this.add(new T.Mesh(g, mats[kind]), { cast: kind === 'solid' });
+    }
+    this.cells.clear();
+  }
+
+  // --- Reparto sin solapes
+  free(x, z, r) {
+    const a = Math.floor(x / 10), b = Math.floor(z / 10);
+    for (let i = a - 1; i <= a + 1; i++) for (let j = b - 1; j <= b + 1; j++)
+      for (const t of this.taken.get(`${i},${j}`) ?? []) if (Math.hypot(t[0] - x, t[1] - z) < t[2] + r) return false;
+    return true;
+  }
+
+  take(x, z, r) {
+    // Los objetos grandes se apuntan en todas las casillas que tocan.
+    for (let i = Math.floor((x - r) / 10); i <= Math.floor((x + r) / 10); i++) for (let j = Math.floor((z - r) / 10); j <= Math.floor((z + r) / 10); j++) {
+      const key = `${i},${j}`;
+      if (!this.taken.has(key)) this.taken.set(key, []);
+      this.taken.get(key).push([x, z, r]);
+    }
+  }
+
+  ground(x, z, f) {
+    const y = this.height(x, z, f);
+    return f.d < 8 ? Math.max(y, f.c.y - 0.3 - Math.max(0, f.d - 3.2) * 0.2) : y;
+  }
+
+  /** Puntos junto a la carretera, entre `min` y `max` metros del asfalto; r = radio que ocupan. */
+  spots(count, min, max, r = 0.5, ok) {
+    const out = [], { track, rand } = this;
+    for (let k = 0; k < count * 5 && out.length < count; k++) {
+      const c = track.at((rand() * track.n) | 0), side = rand() < 0.5 ? 1 : -1, off = (c.hw + min + rand() * (max - min)) * side;
+      const x = c.x + c.nx * off, z = c.z + c.nz * off;
+      if (!this.free(x, z, r)) continue;
       const f = this.field(x, z);
-      if (f.d < min || f.d > max || (ok && !ok(f, x, z))) continue;
-      const y = this.height(x, z, f);
-      if (this.th.sea && y < 0.6) continue;
-      out.push({ x, y: y - 0.3, z, ry: this.rand() * 6.28, s: 0.8 + this.rand() * 0.6, d: f.d });
+      if (f.d < min || (ok && !ok(f))) continue;
+      const y = this.ground(x, z, f);
+      if (this.th.sea && y < 0.5) continue;
+      if (r > 0.6) this.take(x, z, r);
+      out.push({ x, y: y - 0.12 * Math.min(2, r), z, ry: rand() * 6.28, s: 0.8 + rand() * 0.5, d: f.d });
     }
     return out;
+  }
+
+  /** Como `beside`, pero mirando a la pista. */
+  facing(i, side, off, dy = 0) {
+    const p = this.beside(i, side, off, dy), c = this.track.at(i);
+    p.ry = Math.atan2(-c.nx * side, -c.nz * side);
+    return p;
+  }
+
+  /** Coloca algo grande a pie de pista si hay hueco. */
+  claim(i, side, off, r) {
+    const p = this.facing(i, side, off), f = this.field(p.x, p.z);
+    if (f.d < Math.min(r, off) - 0.5 || !this.free(p.x, p.z, r)) return null;
+    this.take(p.x, p.z, r);
+    p.y = this.ground(p.x, p.z, f) - 0.1;
+    return this.th.sea && p.y < 0.4 ? null : p;
+  }
+
+  paint(items, colors) { items.forEach((p) => { p.color = colors[(this.rand() * colors.length) | 0]; }); return items; }
+
+  /** Ambiente de carrera común a los tres circuitos: gradas, boxes, vallas publicitarias y banderas. */
+  paddock() {
+    const { track, th, rand } = this, night = th.night;
+    const push = (list, ...a) => { const p = this.claim(...a); if (p) list.push(p); };
+    const stands = [], tents = [[], [], []], trucks = [], cars = [];
+    for (const [i, side] of [[12, 1], [20, 1], [-16, -1], [-24, -1]]) push(stands, i, side, RUNOFF + 3, 6);
+    track.apexes.forEach((a, j) => { if (j % 3 === 1) push(stands, a.i, -a.side, RUNOFF + 3, 6); });
+    stands.forEach((p, j) => this.scatter(P.grandstand(rand, ['#e8344a', '#2f7bff', '#ffd23f'][j % 3]), [p]));
+    for (let j = 0; j < 9; j++) push(tents[j % 3], -8 + j * 4, -1, RUNOFF + 5, 3.4);
+    for (let j = 0; j < 7; j++) push(trucks, -8 + j * 5, -1, RUNOFF + 14, 4);
+    ['#ff5d6c', '#35b7e8', '#ffd23f'].forEach((c, j) => this.scatter(P.tent(c), tents[j]));
+    this.scatter(P.truck(), this.paint(trucks, ['#ff8a5c', '#6fb6ff', '#ffe07a', '#9be59b']));
+    for (let j = 0; j < 14; j++) push(cars, 8 + j * 1.5 | 0, 1, RUNOFF + 13, 1.6);
+    this.scatter(P.parked(), this.paint(cars, ['#ff6b6b', '#6fb6ff', '#ffffff', '#ffd76a', '#8a86a8']));
+
+    const ads = [[], [], [], []];
+    for (let i = 3; i < track.n; i += 3) for (const side of [1, -1]) if (((i / 24) | 0) % 2 === (side > 0 ? 0 : 1) && Math.abs(track.at(i).k) < 0.03) ads[(i / 3) % 4 | 0].push(this.facing(i, side, RUNOFF + 0.75, -0.25));
+    [['#ff7a1a', '#ffffff'], ['#2f7bff', '#ffd23f'], ['#ffffff', '#e8344a'], ['#23213a', '#4be3a0']].forEach(([a, c], j) => this.scatter(P.banner(a, c), ads[j], night ? 'glow' : 'solid'));
+    const flags = [[], [], []];
+    for (let i = 7; i < track.n; i += 9) flags[i % 3].push(this.facing(i, i % 2 ? 1 : -1, RUNOFF + 1.5, -0.4));
+    ['#ff5d6c', '#35b7e8', '#ffd23f'].forEach((c, j) => this.scatter(P.flag(c), flags[j]));
   }
 
   gantry() {
@@ -354,79 +459,66 @@ export class World {
   }
 
   sakura() {
-    const ico = new T.IcosahedronGeometry(1, 0), trunk = new T.CylinderGeometry(0.18, 0.34, 3, 5);
-    const near = (f) => f.d < 60 || this.rand() < 0.35;
-    for (const [tones, n] of [[['#ff9ec7', '#ffb7d5', '#ff86b6'], 170], [['#ffd0e0', '#ffe3ec', '#ffbdd4'], 120]]) {
-      const b = new Builder().add(trunk, '#6b4252', 0, 1.5, 0);
-      b.add(ico, tones[0], 0, 4.1, 0, 0.3, 0, 0, [2.1, 1.6, 2]).add(ico, tones[1], 1.2, 3.5, 0.6, 0, 1, 0, 1.3)
-        .add(ico, tones[2], -1.2, 3.6, -0.5, 1, 0, 0.4, 1.4).add(ico, tones[1], 0.1, 5.1, -0.4, 0, 0.5, 0, 1.2);
-      this.scatter(b, this.spots(n, RUNOFF + 5, 150, near));
-    }
-    const cone = (r) => new T.ConeGeometry(r, 2.6, 6), pine = new Builder().add(trunk, '#5b3f3f', 0, 1, 0);
-    pine.add(cone(2), '#3f7d58', 0, 3, 0).add(cone(1.6), '#4a8f63', 0, 4.4, 0, 0, 0.5).add(cone(1.1), '#57a26f', 0, 5.8, 0);
-    this.scatter(pine, this.spots(260, RUNOFF + 9, 230));
-    this.rocks('#9a8896');
-
     // Toriis sobre la carretera
-    const items = [];
-    for (const u of [0.22, 0.56, 0.86]) {
+    const red = '#e2432f', t = new Builder(), items = [0.22, 0.56, 0.86].map((u) => {
       const i = Math.round(u * this.track.n), c = this.track.at(i);
-      items.push({ x: c.x, y: c.y, z: c.z, ry: Math.atan2(c.tx, c.tz), s: [(c.hw + RUNOFF + 0.9) / 5, 1, 1] });
-    }
-    const t = new Builder(), red = '#e2432f';
+      return { x: c.x, y: c.y, z: c.z, ry: Math.atan2(c.tx, c.tz), s: [(c.hw + RUNOFF + 0.9) / 5, 1, 1] };
+    });
     for (const s of [1, -1]) t.box(0.5, 7.4, 0.8, red, s * 5, 3.2, 0).box(0.7, 0.8, 1.1, '#2f2a40', s * 5, 0, 0);
     t.box(10.8, 0.5, 0.6, red, 0, 5.4, 0).box(12.4, 0.6, 1, red, 0, 6.9, 0).box(12.9, 0.35, 1.3, '#2f2a40', 0, 7.35, 0).box(0.8, 1, 0.4, '#ffd23f', 0, 6.1, 0);
     this.scatter(t, items);
 
-    // Farolillos de piedra
-    const l = new Builder().box(0.7, 0.3, 0.7, '#a8a0b0', 0, 0.1, 0).box(0.3, 0.9, 0.3, '#a8a0b0', 0, 0.7, 0)
-      .box(0.6, 0.45, 0.6, '#ffe28a', 0, 1.35, 0).add(new T.ConeGeometry(0.7, 0.45, 4), '#8d8598', 0, 1.8, 0, 0, Math.PI / 4);
-    const li = [];
-    for (let i = 9; i < this.track.n; i += 22) li.push(this.beside(i, i % 4 < 2 ? 1 : -1, RUNOFF + 1.6, -0.4));
-    this.scatter(l, li);
-  }
-
-  rocks(color) {
-    const r = new Builder().add(new T.DodecahedronGeometry(1, 0), color, 0, 0.3, 0, 0.4, 0.2, 0, [1.3, 0.9, 1]);
-    this.scatter(r, this.spots(70, RUNOFF + 5, 120));
+    const put = (b, n, min, max, r, kind) => this.scatter(b, this.spots(n, min, max, r), kind);
+    put(P.pagoda(), 7, 14, 28, 6);
+    put(P.minka('#fff3dc', '#4a5a7c'), 26, 11, 32, 5.4);
+    put(P.minka('#f3dcc0', '#a8503f'), 22, 11, 32, 5.4);
+    put(P.paddy(), 26, 10, 20, 5.6);
+    put(P.pond(), 14, 8, 24, 3.5);
+    ['#ff5d6c', '#35b7e8', '#ffb23f'].forEach((c) => { put(P.stall(c), 10, 7, 14, 2.3); put(P.picnic(c), 16, 7, 22, 1.8); });
+    put(P.tree(['#ff9ec7', '#ffb7d5', '#ff86b6']), 330, 6.5, 48, 2.4);
+    put(P.tree(['#ffd0e0', '#ffe3ec', '#ffbdd4']), 220, 6.5, 48, 2.4);
+    put(P.pine(), 330, 12, 80, 2);
+    put(P.bamboo(), 130, 7, 40, 1.4);
+    put(P.bush('#5aa84e', '#6fbf5a', '#ff86b6'), 260, 5, 40, 1.2);
+    put(P.bush('#4f9a5a', '#62b068'), 200, 5, 45, 1.2);
+    put(P.rock('#9a8896'), 150, 5, 50, 1.3);
+    put(P.fence(), 130, 6, 16, 1.4);
+    put(P.shrineLamp(), 90, 4.6, 12, 0.7);
+    put(P.flowers('#ff86b6', '#ffffff'), 520, 4.4, 30, 0.4, 'flat');
+    put(P.flowers('#ffd23f', '#ff7a5c'), 420, 4.4, 30, 0.4, 'flat');
+    put(P.tuft('#5f9f45'), 1100, 3.8, 34, 0.3, 'flat');
+    put(P.tuft('#a5d673'), 800, 3.8, 34, 0.3, 'flat');
   }
 
   beach() {
-    const palm = new Builder();
-    for (let i = 0; i < 6; i++) palm.box(0.42 - i * 0.03, 1.15, 0.42 - i * 0.03, i % 2 ? '#a8754a' : '#b98556', 0.03 * i * i, 0.5 + i * 1.05, 0, 0, 0, -0.06 * i);
-    for (let i = 0; i < 7; i++) {
-      const a = (i / 7) * 6.28, c = i % 2 ? '#3fae5a' : '#57c46a', cx = Math.cos(a), sz = Math.sin(a), o = [0.75, 6.4, 0];
-      const m = [o[0] + cx * 1.7, 6.75, sz * 1.7], e = [o[0] + cx * 3.3, 5.3, sz * 3.3], w = [-sz * 0.6, 0, cx * 0.6];
-      for (const s of [1, -1]) {
-        const k = [m[0] + w[0] * s, 6.35, m[2] + w[2] * s];
-        palm.tri(o, k, m, c, [o[0], 0, 0]); palm.tri(m, k, e, c, [o[0], 0, 0]);
-      }
+    const inland = (f) => f.inside, sand = (f) => !f.inside;
+    const put = (b, n, min, max, r, ok, kind) => this.scatter(b, this.spots(n, min, max, r, ok), kind);
+    put(P.beachHouse('#fff3dc', '#ff7a5c'), 26, 11, 44, 5.2, inland);
+    put(P.beachHouse('#bfeaf2', '#2f7bff'), 22, 11, 44, 5.2, inland);
+    put(P.beachHouse('#ffd3dc', '#8b5cf6'), 16, 11, 44, 5.2, inland);
+    put(P.pool(), 18, 9, 34, 4.4, inland);
+    put(P.lifeguard(), 14, 9, 24, 2);
+    ['#ff5d6c', '#ffd23f', '#35b7e8'].forEach((c) => { put(P.parasol(c), 62, 5.5, 26, 2.3, sand); put(P.stall(c), 12, 6.5, 14, 2.3); });
+    put(P.palm(), 340, 6, 50, 1.9);
+    put(P.surfboards(), 44, 5.5, 22, 1.6);
+    this.scatter(P.towel(), this.paint(this.spots(150, 5, 24, 1.2, sand), ['#ffd0d0', '#d0ecff', '#fff0b0', '#d8ffd0']), 'flat');
+    put(P.castle(), 70, 5, 24, 1.2, sand);
+    put(P.bush('#5cb85c', '#6fcb68', '#ff7fa8'), 300, 5, 48, 1.2, inland);
+    put(P.rock('#d3b27c'), 150, 5, 34, 1.3);
+    const cars = this.spots(60, 6, 12, 2.2, inland);
+    this.scatter(P.parked(), this.paint(cars, ['#ff8a8a', '#8accff', '#ffffff', '#ffe08a', '#9be8c0']));
+    put(P.flowers('#ff7fa8', '#ffd23f'), 620, 4.4, 40, 0.4, inland, 'flat');
+    put(P.tuft('#4fae4c'), 1100, 3.8, 44, 0.3, inland, 'flat');
+    put(P.tuft('#b9b05c'), 600, 3.8, 24, 0.3, sand, 'flat');
+    // Barcos: unos cerca de la orilla y otros mar adentro
+    const boats = [], { track, rand } = this;
+    for (let k = 0; k < 400 && boats.length < 46; k++) {
+      const c = track.at((rand() * track.n) | 0), o = (c.hw + 48 + rand() * 70) * -this.orient, x = c.x + c.nx * o, z = c.z + c.nz * o;
+      if (!this.free(x, z, 6) || this.height(x, z) > -2) continue;
+      this.take(x, z, 6);
+      boats.push({ x, y: 0, z, ry: rand() * 6.28, s: 1.2 + rand() * 0.6 });
     }
-    for (const a of [0, 2, 4]) palm.box(0.35, 0.35, 0.35, '#7a4a2b', 0.75 + Math.cos(a) * 0.35, 6.1, Math.sin(a) * 0.35);
-    const mat = withCutaway(vertexToon());
-    mat.side = T.DoubleSide;
-    this.scatter(palm, this.spots(230, RUNOFF + 5, 80), { material: mat });
-
-    const bush = new Builder(), ico = new T.IcosahedronGeometry(1, 0);
-    bush.add(ico, '#5cb85c', 0, 0.6, 0).add(ico, '#6fcb68', 0.9, 0.4, 0.3, 0, 0, 0, 0.7).add(ico, '#ff7fa8', 0.2, 1.4, 0.2, 0, 0, 0, 0.3);
-    this.scatter(bush, this.spots(120, RUNOFF + 5, 80, (f) => f.inside));
-    this.rocks('#d3b27c');
-
-    ['#ff5d6c', '#ffd23f', '#35b7e8'].forEach((c) => {
-      const u = new Builder().box(0.12, 2.6, 0.12, '#fff8ee', 0, 1.2, 0).add(new T.ConeGeometry(1.9, 0.8, 8), c, 0, 2.7, 0)
-        .box(0.8, 0.15, 1.9, '#ffffff', 1.4, 0.45, 0).box(0.8, 0.15, 0.8, c, 1.4, 0.75, -1.1, 0.7);
-      this.scatter(u, this.spots(22, RUNOFF + 7, 30, (f) => !f.inside));
-    });
-    const hut = (wall, roof) => new Builder().box(6, 3.4, 5, wall, 0, 1.6, 0).add(new T.ConeGeometry(5.2, 2.2, 4), roof, 0, 4.4, 0, 0, Math.PI / 4)
-      .box(1.2, 2.2, 0.1, '#6b4a3a', 0, 1.1, 2.55).box(1.1, 1, 0.1, '#7fd4f5', -1.9, 1.9, 2.55).box(1.1, 1, 0.1, '#7fd4f5', 1.9, 1.9, 2.55);
-    this.scatter(hut('#fff3dc', '#ff7a5c'), this.spots(9, RUNOFF + 11, 55, (f) => f.inside));
-    this.scatter(hut('#bfeaf2', '#2f7bff'), this.spots(8, RUNOFF + 11, 55, (f) => f.inside));
-    // Veleros
-    const boat = new Builder().box(1.6, 0.9, 5, '#ffffff', 0, 0.3, 0).box(0.15, 7, 0.15, '#7a4a2b', 0, 4, 0);
-    boat.tri([0, 1.5, -0.2], [0, 7.3, -0.2], [0, 1.5, -2.6], '#ff5d6c'); boat.tri([0, 1.5, 0.2], [0, 6.6, 0.2], [0, 1.5, 2.2], '#ffd23f');
-    const bi = [];
-    for (let i = 0; i < 12; i++) { const a = i * 0.55, r = 290 + this.rand() * 90; bi.push({ x: Math.cos(a) * r, y: 0, z: Math.sin(a) * r, ry: this.rand() * 6, s: 2 }); }
-    this.scatter(boat, bi, { material: mat });
+    this.scatter(P.boat(), boats, 'flat');
   }
 
   city() {
@@ -439,59 +531,84 @@ export class World {
       }
     }));
     win.forEach((t) => { t.wrapS = t.wrapT = T.RepeatWrapping; });
-    const placed = [];
-    // Dos juegos de edificios: rascacielos para las cámaras a ras de suelo y bajos para la aérea.
-    const sets = [0, 1].map(() => ({ geo: [[], [], []], caps: new Builder(), neon: new Builder() }));
+    // Calle: coches aparcados y mobiliario antes que los edificios, que ocupan lo que quede.
+    const row = (gap, off, r, chance, along) => {
+      const out = [];
+      for (let i = 2; i < track.n; i += gap) for (const side of [1, -1]) {
+        if (rand() > chance) continue;
+        const p = this.claim(i, side, off, r);
+        if (!p) continue;
+        if (along) p.ry += (Math.PI / 2) * (rand() < 0.5 ? 1 : -1);
+        out.push(p);
+      }
+      return out;
+    };
+    this.scatter(P.parked(), this.paint(row(3, RUNOFF + 2.2, 2, 0.62, true), ['#ff7a8a', '#7ab8ff', '#ffffff', '#ffd76a', '#8df0c0', '#c79bff']));
+    this.scatter(P.planter(), row(3, RUNOFF + 4.6, 0.9, 0.55));
+    this.scatter(P.bench(), row(4, RUNOFF + 4.6, 1, 0.5));
+    this.scatter(P.bin(), row(7, RUNOFF + 4.7, 1, 0.5));
+    this.scatter(P.hydrant(), row(6, RUNOFF + 1.1, 0.3, 0.6));
+    this.scatter(P.signal(), row(11, RUNOFF + 1.1, 0.3, 0.7));
+    const vend = row(6, RUNOFF + 4.8, 0.7, 0.6);
+    this.scatter(new Builder().box(1.1, 2, 0.8, '#ffffff', 0, 1, 0), this.paint(vend, ['#ff5d8a', '#39c6ff', '#ffffff']));
+    this.scatter(new Builder().box(0.8, 1, 0.1, '#e8fbff', -0.05, 1.3, 0.42).box(0.25, 0.2, 0.1, '#8dff6a', 0.35, 0.6, 0.42), vend, 'glow');
+    this.scatter(P.walker(), this.paint(this.spots(260, 3.9, 9, 0.5), ['#ff5d6c', '#ffd23f', '#35b7e8', '#8dff6a', '#ffffff', '#c58bff']));
+
+    const geo = [[], [], []], caps = new Builder(), neon = new Builder();
     const tones = ['#554f8c', '#6a4f97', '#3f5590', '#7a4a86', '#4a4580'];
+    // Azoteas: es lo que más se ve desde el aire.
+    const roof = (x, y, z, w, d, ry) => {
+      const cs = Math.cos(ry), sn = Math.sin(ry), kind = (rand() * 5) | 0;
+      const at = (b, bw, bh, bd, col, lx, ly, lz) => b.box(bw, bh, bd, col, x + lx * cs + lz * sn, y + ly, z - lx * sn + lz * cs, 0, ry, 0);
+      at(caps, w + 0.5, 0.5, d + 0.5, '#8a80c0', 0, 0, 0);
+      at(caps, w - 0.7, 0.1, d - 0.7, ['#5f5896', '#6a5a9a', '#54608f', '#735a92'][(rand() * 4) | 0], 0, 0.27, 0);
+      for (let i = 0; i < 3; i++) at(caps, 1.3, 0.8, 1, '#b9b4dc', (rand() - 0.5) * w * 0.6, 0.6, d * 0.32);
+      if (kind === 0) at(caps, w * 0.45, 1.8, d * 0.35, '#8a80c0', 0, 1, -d * 0.2);
+      else if (kind === 1) { at(neon, w * 0.6, 2, 0.25, ['#ff3d9a', '#39e6ff', '#ffd23f'][(rand() * 3) | 0], 0, 1.9, -d * 0.25); at(neon, w * 0.4, 0.5, 0.3, '#ffffff', 0, 2, -d * 0.25); }
+      else if (kind === 2) { at(caps, w * 0.6, 0.35, d * 0.4, '#e4e0ff', 0, 0.35, -d * 0.12); at(neon, w * 0.5, 0.1, d * 0.3, '#39c6ff', 0, 0.55, -d * 0.12); }
+      else if (kind === 3) { at(caps, w * 0.7, 0.3, d * 0.45, '#3fae8a', 0, 0.4, -d * 0.12); for (const u of [-0.25, 0, 0.25]) at(caps, 1.1, 1.3, 1.1, '#54c79c', u * w, 1, -d * 0.12); }
+      else { at(neon, 4.4, 0.06, 0.6, '#ffd23f', 0, 0.36, -d * 0.1); at(neon, 0.6, 0.06, 3.4, '#ffd23f', 1.5, 0.37, -d * 0.1); at(neon, 0.6, 0.06, 3.4, '#ffd23f', -1.5, 0.37, -d * 0.1); }
+    };
     const tryAt = (x, z, w, d, tall, ry) => {
       const r = Math.hypot(w, d) / 2;
       const f = this.field(x, z);
-      if (f.d < r + RUNOFF + 1.5) return;
-      for (const p of placed) if (Math.hypot(p.x - x, p.z - z) < (p.r + r) * 0.86) return;
-      placed.push({ x, z, r });
+      if (f.d < r + RUNOFF + 3 || !this.free(x, z, r * 0.88)) return;
+      this.take(x, z, r * 0.88);
       const k = (rand() * 3) | 0, tone = new T.Color(tones[(rand() * tones.length) | 0]);
       const neonCol = rand() < 0.6 ? ['#ff3d9a', '#39e6ff', '#ffd23f', '#8dff6a'][(rand() * 4) | 0] : null;
-      sets.forEach(({ geo, caps, neon }, low) => {
-        const h = low ? 5 + (tall % 7) : tall;
-        const g = new T.BoxGeometry(w, h, d).toNonIndexed(), uv = g.attributes.uv, nm = g.attributes.normal, col = [];
-        for (let i = 0; i < uv.count; i++) {
-          const side = Math.abs(nm.getX(i)) > 0.5 ? d : w;
-          if (Math.abs(nm.getY(i)) > 0.5) uv.setXY(i, 0, 0); else uv.setXY(i, (uv.getX(i) * Math.round(side / 2.5)) / 4, (uv.getY(i) * Math.round(h / 3)) / 8);
-          col.push(tone.r, tone.g, tone.b);
-        }
-        g.setAttribute('color', new T.Float32BufferAttribute(col, 3));
-        g.rotateY(ry); g.translate(x, h / 2 - 1.2, z);
-        geo[k].push(g);
-        caps.box(w * 0.5, 2, d * 0.5, '#8a80c0', x, h - 0.4, z, 0, ry, 0).box(w + 0.5, 0.6, d + 0.5, '#8a80c0', x, h - 1.2, z, 0, ry, 0);
-        if (neonCol) {
-          const sx = Math.sin(ry), cz = Math.cos(ry);
-          for (const s of [1, -1]) neon.box(1.1, h * 0.35, 0.4, neonCol, x + sx * (d / 2 + 0.3) * s + cz * w * 0.3, h * 0.5, z + cz * (d / 2 + 0.3) * s - sx * w * 0.3, 0, ry, 0);
-        }
-      });
+      const h = 4 + (tall % 8);
+      const g = new T.BoxGeometry(w, h, d).toNonIndexed(), uv = g.attributes.uv, nm = g.attributes.normal, col = [];
+      for (let i = 0; i < uv.count; i++) {
+        const side = Math.abs(nm.getX(i)) > 0.5 ? d : w;
+        if (Math.abs(nm.getY(i)) > 0.5) uv.setXY(i, 0, 0); else uv.setXY(i, (uv.getX(i) * Math.round(side / 2.5)) / 4, (uv.getY(i) * Math.round(h / 3)) / 8);
+        col.push(tone.r, tone.g, tone.b);
+      }
+      g.setAttribute('color', new T.Float32BufferAttribute(col, 3));
+      g.rotateY(ry); g.translate(x, h / 2 - 1.2, z);
+      geo[k].push(g);
+      roof(x, h - 1.2, z, w, d, ry);
+      if (neonCol) {
+        const sx = Math.sin(ry), cz = Math.cos(ry);
+        for (const s of [1, -1]) neon.box(1.1, h * 0.35, 0.4, neonCol, x + sx * (d / 2 + 0.3) * s + cz * w * 0.3, h * 0.5, z + cz * (d / 2 + 0.3) * s - sx * w * 0.3, 0, ry, 0);
+      }
     };
     for (let i = 0; i < track.n; i += 3) for (const side of [1, -1]) {
-      const c = track.at(i), w = 9 + rand() * 8, d = 9 + rand() * 6, off = c.hw + RUNOFF + 2.5 + Math.hypot(w, d) / 2 + rand() * 3;
+      const c = track.at(i), w = 9 + rand() * 8, d = 9 + rand() * 6, off = c.hw + RUNOFF + 3.6 + Math.hypot(w, d) / 2 + rand() * 3;
       tryAt(c.x + c.nx * off * side, c.z + c.nz * off * side, w, d, 12 + rand() * 26, Math.atan2(c.nx, c.nz));
     }
-    for (let i = 0; i < 260; i++) tryAt((rand() - 0.5) * 620, (rand() - 0.5) * 620, 14 + rand() * 12, 14 + rand() * 12, 25 + rand() * 60, 0);
-    this.skyline = sets.map(({ geo, caps, neon }) => {
-      const group = new T.Group(), put = (m) => group.add(m);
-      this.group.add(group);
-      geo.forEach((list, k) => {
-        const g = new T.BufferGeometry();
-        for (const name of ['position', 'normal', 'uv', 'color']) {
-          const size = name === 'uv' ? 2 : 3, all = new Float32Array(list.reduce((s, q) => s + q.attributes[name].array.length, 0));
-          let o = 0;
-          for (const q of list) { all.set(q.attributes[name].array, o); o += q.attributes[name].array.length; }
-          g.setAttribute(name, new T.BufferAttribute(all, size));
-        }
-        put(new T.Mesh(g, withCutaway(toon({ vertexColors: true, emissiveMap: win[k], emissive: '#ffffff', emissiveIntensity: 0.95 }))));
-      });
-      put(caps.mesh(withCutaway(vertexToon())));
-      put(neon.mesh(withCutaway(new T.MeshBasicMaterial({ vertexColors: true }))));
-      return group;
+    for (let i = 0; i < 2600; i++) tryAt((rand() - 0.5) * 520, (rand() - 0.5) * 520, 9 + rand() * 7, 9 + rand() * 7, 25 + rand() * 60, 0);
+    geo.forEach((list, k) => {
+      const g = new T.BufferGeometry();
+      for (const name of ['position', 'normal', 'uv', 'color']) {
+        const size = name === 'uv' ? 2 : 3, all = new Float32Array(list.reduce((s, q) => s + q.attributes[name].array.length, 0));
+        let o = 0;
+        for (const q of list) { all.set(q.attributes[name].array, o); o += q.attributes[name].array.length; }
+        g.setAttribute(name, new T.BufferAttribute(all, size));
+      }
+      this.add(new T.Mesh(g, withCutaway(toon({ vertexColors: true, emissiveMap: win[k], emissive: '#ffffff', emissiveIntensity: 0.95 }))));
     });
-    this.setAerial(true);
+    this.add(caps.mesh(withCutaway(vertexToon())));
+    this.add(neon.mesh(withCutaway(new T.MeshBasicMaterial({ vertexColors: true }))));
 
     // Farolas con su charco de luz
     const lamp = new Builder().box(0.2, 6.5, 0.2, '#8d86c9', 0, 3, 0).box(0.2, 0.2, 2.6, '#8d86c9', 0, 6.2, 1.2);
@@ -505,16 +622,10 @@ export class World {
       pool.push({ ...q, ry: 0, s: 1 });
     }
     this.scatter(lamp, at);
-    this.scatter(bulb, at, { material: new T.MeshBasicMaterial({ vertexColors: true }), cast: false });
+    this.scatter(bulb, at, 'glow');
     const disc = new T.CircleGeometry(6.5, 14).rotateX(-Math.PI / 2);
-    for (const s of [1, 0.6]) this.scatter(disc, pool.map((p) => ({ ...p, y: p.y + (1 - s) * 0.05, s })), {
-      cast: false,
-      material: new T.MeshBasicMaterial({ color: '#ffca7a', transparent: true, opacity: 0.17, blending: T.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }),
-    });
-  }
-
-  setAerial(on) {
-    if (this.skyline) { this.skyline[0].visible = !on; this.skyline[1].visible = on; }
+    const light = new T.MeshBasicMaterial({ color: '#ffca7a', transparent: true, opacity: 0.17, blending: T.AdditiveBlending, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
+    for (const s of [1, 0.6]) this.instanced(disc, pool.map((p) => ({ ...p, y: p.y + (1 - s) * 0.05, s })), light);
   }
 
   crowd() {
@@ -534,7 +645,7 @@ export class World {
     };
     group(4, 1, 9); group(4, -1, 9);
     track.apexes.forEach((a, j) => { if (j % 2 === 0) group(a.i, -a.side, 6); });
-    this.fanMesh = this.scatter(b, items, { split: false });
+    this.fanMesh = this.instanced(b.geometry(), items);
     this.fans = items.map((p) => ({ ...p, f: rand() * 6 }));
   }
 
@@ -546,7 +657,7 @@ export class World {
       for (const d of [-9, -7, 7, 9]) this.pushCone(this.beside(a.i + d, a.side, 1.2), a.i + d);
     });
     for (let i = 0; i < track.n; i += 3) if (track.at(i).hw > 10.6) this.pushCone(this.beside(i, 1, -track.at(i).hw), i);
-    this.coneMesh = this.scatter(b, this.cones, { split: false });
+    this.coneMesh = this.instanced(b.geometry(), this.cones);
     this.coneMesh.frustumCulled = false;
   }
 
@@ -588,10 +699,13 @@ export class World {
   update(dt, time, focus, camera, excite) {
     this.dome.position.copy(camera.position);
     if (this.water) this.water.material.uniforms.t.value = time;
-    // Sombra: la cámara de luz sigue al coche a saltos de texel para que no vibre.
-    const s = this.sun, k = 96 / 1024 * 8;
-    s.target.position.set(Math.round(focus.x / k) * k, focus.y, Math.round(focus.z / k) * k);
-    s.position.copy(s.target.position).addScaledVector(this.sunDir, 130);
+    // El decorado no se mueve: su mapa de sombras solo se rehace al alejarse unos metros del último centro.
+    const s = this.sun, c = s.target.position;
+    if (!this.lit || Math.hypot(focus.x - c.x, focus.z - c.z) > 12) {
+      c.set(focus.x, focus.y, focus.z);
+      s.position.copy(c).addScaledVector(this.sunDir, 130);
+      this.lit = this.shadowDirty = true;
+    }
 
     const o = (this._o ??= new T.Object3D());
     this.fans.forEach((p, i) => {

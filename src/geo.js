@@ -11,17 +11,18 @@ export const vertexToon = () => toon({ vertexColors: true });
 /** Ventana en la vista aérea: lo que tape al coche no se dibuja. x,y en NDC, z distancia, w radio (0 = apagada). */
 export const cutaway = { value: new T.Vector4(0, 0, 0, 0) };
 export const cutAspect = { value: 1 };
-export function withCutaway(m) {
+export function withCutaway(m, packed = false) {
   m.onBeforeCompile = (s) => {
     s.uniforms.cutaway = cutaway;
     s.uniforms.cutAspect = cutAspect;
     s.vertexShader = s.vertexShader.replace('void main() {', 'varying vec4 vCut;\nvoid main() {')
       .replace('#include <project_vertex>', '#include <project_vertex>\nvCut = gl_Position;');
+    if (packed) s.vertexShader = s.vertexShader.replace('#include <color_vertex>', '#include <color_vertex>\nvColor *= vColor;');
     s.fragmentShader = s.fragmentShader.replace('void main() {', `varying vec4 vCut; uniform vec4 cutaway; uniform float cutAspect;
 void main() {
   if (cutaway.w > 0. && vCut.w < cutaway.z - 2.5 && length((vCut.xy / vCut.w - cutaway.xy) * vec2(cutAspect, 1.)) < cutaway.w) discard;`);
   };
-  m.customProgramCacheKey = () => 'cutaway';
+  m.customProgramCacheKey = () => `cutaway${packed}`;
   return m;
 }
 

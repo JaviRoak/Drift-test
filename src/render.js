@@ -62,7 +62,10 @@ export class PixelRenderer {
     this.r = new T.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' });
     this.r.shadowMap.enabled = true;
     this.r.shadowMap.type = T.BasicShadowMap;
+    this.r.shadowMap.autoUpdate = false;
     this.r.setPixelRatio(1);
+    const gl = this.r.getContext(), info = gl.getExtension('WEBGL_debug_renderer_info');
+    this.software = !!info && /swiftshader|llvmpipe|software|basic render/i.test(gl.getParameter(info.UNMASKED_RENDERER_WEBGL));
     this.lines = 270;
     this.color = new T.WebGLRenderTarget(4, 4, { type: T.HalfFloatType, minFilter: T.NearestFilter, magFilter: T.NearestFilter, depthTexture: new T.DepthTexture(4, 4, T.UnsignedIntType) });
     this.u = {
